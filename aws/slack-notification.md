@@ -183,6 +183,7 @@ Slack の応答（2xx、4xx、429）がそのままアプリケーションに�
 
 - A の Slack ワークスペースの認可はコンソールでの手作業だが、一度だけである。チャンネル設定、IAM ロール、SNS トピックとの紐づけは、Terraform（`aws_chatbot_slack_channel_configuration`）や CloudFormation（`AWS::Chatbot::SlackChannelConfiguration`）で管理できる。認可したワークスペースの ID とチャンネルの ID をコードに書く。
 - A では、Slack のチャンネル名を変えても ID は変わらないので設定は壊れない。チャンネルをアーカイブ・削除した場合や、プライベートチャンネルから Q Developer を外した場合は届かなくなる。
+- A では、一つの AWS アカウントで一つの Slack チャンネルに作れるチャンネル設定は一つだけである[^one-config]。同じチャンネルに二つ目の設定を作ろうとすると、「Slack channel with ID ... has already been configured for AWS account ...」というエラーで失敗する。Q Developer はグローバルなサービスなので、リージョンを変えても避けられない。同じアカウントの別のシステムやチームが同じチャンネルに通知したい場合は、既存のチャンネル設定に自分の SNS トピックを足すことになる。IaC では、チャンネル設定を一か所のモジュールで持ち、ほかのモジュールからはトピックの ARN を渡す形にしておく。そうしないと、モジュールごとにチャンネル設定を作ろうとして衝突する。また、チャンネルロールとガードレールはチャンネル設定に付くので、同じチャンネルに通知するシステムのあいだで共有になる。
 - B と C は、Slack app の設定（スコープ、Webhook、インストール先）を Slack の管理画面で持つ。Slack app の設定はマニフェスト（YAML / JSON）で書けるが、AWS のリソースと同じ IaC で管理するには工夫が要る。
 - B はチャンネルを増やすたびに Webhook とシークレットが増える。C はトークン一つで済むが、Bot を新しいチャンネルに招待し忘れると `not_in_channel` で失敗する。公開チャンネルなら `chat:write.public` スコープで避けられる。
 - C で Slack app の機能を増やすと、スコープの追加のたびに再インストール（と、場合によっては管理者の承認）が要る。
@@ -239,6 +240,8 @@ A を入れておけば、AWS サービスの通知とアプリケーション�
 [^eventbridge]: [Tutorial: Creating an Amazon EventBridge rule that sends notifications to Amazon Q Developer in chat applications](https://docs.aws.amazon.com/chatbot/latest/adminguide/create-eventbridge-rule.html) の Step 2 を参照。
 
 [^metrics]: [Monitoring Amazon Q Developer in chat applications with Amazon CloudWatch](https://docs.aws.amazon.com/chatbot/latest/adminguide/monitoring-cloudwatch.html) と [Accessing Amazon CloudWatch Logs for Amazon Q Developer in chat applications](https://docs.aws.amazon.com/chatbot/latest/adminguide/cloudwatch-logs.html) を参照。
+
+[^one-config]: 公式ドキュメントには明記されていない。[AWS ChatBot で同じ Slack チャネルに対して複数の構成を作成できるのか確認してみた](https://dev.classmethod.jp/articles/creating-multiple-configurations-for-aws-chatbot-in-a-single-slack-channel/)（2023 年 8 月）の検証で、CloudFormation とコンソールのどちらでも作れないことが確かめられている。同記事は回避策として AWS アカウントを分けることを挙げているが、別のアカウントで作れるかは試していない。
 
 [^slack-webhook]: Slack の [Sending messages using incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) を参照。
 
