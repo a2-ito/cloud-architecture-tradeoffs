@@ -22,11 +22,11 @@ Lambda を HTTP で呼び出すには、HTTPS のエンドポイントをどこ�
 
 ## 2. 構成
 
+<!-- 図は draw.io で images/lambda-web-app-entrypoint-*.drawio.svg を開けば編集できる -->
+
 ### A. CloudFront + API Gateway + Lambda
 
-```
-Client ─▶ CloudFront ─▶ API Gateway (Regional) ─▶ Lambda
-```
+![CloudFront + API Gateway + Lambda の構成図](images/lambda-web-app-entrypoint-a.drawio.svg)
 
 - API Gateway は Regional エンドポイントで作る。Edge-optimized を選ぶと AWS 管理の CloudFront が内部に入り、自前の CloudFront と二重になるためである。
 - API Gateway には REST API と HTTP API の二種類がある。REST API は機能が多く高価で、HTTP API は機能を絞った代わりに安い。以下では両者を区別して書く。
@@ -34,19 +34,27 @@ Client ─▶ CloudFront ─▶ API Gateway (Regional) ─▶ Lambda
 
 ### B. CloudFront + 関数 URL + Lambda
 
-```
-Client ─▶ CloudFront ─(OAC / SigV4)─▶ Lambda Function URL ─▶ Lambda
-```
+![CloudFront + 関数 URL + Lambda の構成図](images/lambda-web-app-entrypoint-b.drawio.svg)
 
 - 関数 URL の認証タイプを `AWS_IAM` にし、CloudFront の **オリジンアクセスコントロール（OAC）** で SigV4 署名を付けさせる。これで CloudFront 以外からの呼び出しを拒否できる。
 - Lambda のリソースベースポリシーで、CloudFront のサービスプリンシパルに `lambda:InvokeFunctionUrl` と `lambda:InvokeFunction` の両方を許可する必要がある[^oac]。
 - 関数 URL は一つの関数に一つである。パスごとに関数を分けたい場合は、CloudFront のビヘイビア（パスパターンごとのオリジン振り分け）で複数の関数 URL に振り分ける。
 
+### B'. CloudFront + Lambda@Edge + 関数 URL + Lambda
+
+![CloudFront + Lambda@Edge + 関数 URL + Lambda の構成図](images/lambda-web-app-entrypoint-b-edge.drawio.svg)
+
+- B の派生で、OAC の代わりに、オリジンリクエストで動く Lambda@Edge に SigV4 署名させる[^edge-sign]。B の OAC では `PUT` と `POST` のたびにクライアントが `x-amz-content-sha256` を付ける必要があるが（3 章の「運用負荷」で後述）、この構成では Lambda@Edge がボディのハッシュも計算して署名するので、クライアントは何も付けなくてよい。
+- 関数 URL の認証タイプは B と同じ `AWS_IAM` にする。呼び出し元は CloudFront のサービスプリンシパルではなく Lambda@Edge の実行ロールになるので、実行ロールに `lambda:InvokeFunctionUrl` と `lambda:InvokeFunction` の両方を許可する。関数と同じアカウントなら、実行ロールのアイデンティティベースポリシーだけでよい。
+- Lambda@Edge のトリガーでボディを含める設定（include body）を有効にする。CloudFront はボディを base64 で渡すので、デコードしてからハッシュを計算する。Lambda@Edge に渡るボディは 1 MB で切り詰められるので、それより大きいボディは署名が合わずに失敗する。
+- Lambda@Edge は us-east-1 に置く必要がある。アプリケーションの関数が別のリージョンにあれば、デプロイと管理が分かれる。
+- 関数 URL は `GET` を含むすべてのリクエストに署名を求めるので、Lambda@Edge は書き込みに限らず、オリジンへのリクエスト（キャッシュミス）のたびに動く。そのたびに Lambda@Edge の料金と実行時間が加わる。
+- 署名が `Authorization` ヘッダーを上書きするので、アプリケーションはこのヘッダーで認証できない。この点は B の OAC と同じである。
+- オリジン側で Lambda@Edge を使うので、B' から C へ移るときは Lambda@Edge を外すことになる。C の OAC は Lambda@Edge のオリジン側トリガーと併用できない。
+
 ### C. CloudFront + Lambda Web Functions
 
-```
-Client ─▶ CloudFront ─(OAC / SigV4)─▶ Web Function endpoint ─▶ Web Function（HTTP サーバー）
-```
+![CloudFront + Lambda Web Functions の構成図](images/lambda-web-app-entrypoint-c.drawio.svg)
 
 - アプリケーションは Express や Hono のような HTTP サーバーとして書き、環境変数 `AWS_LAMBDA_HTTP_ENDPOINT` のホストとポートで待ち受ける。ハンドラーへの書き換えや Lambda Web Adapter は要らない。
 - 一つの実行環境が複数のリクエストを同時に処理する（既定 64、最大 128）。A と B では一つの実行環境が一度に一つのリクエストしか処理しない。
@@ -161,7 +169,7 @@ CPU 時間の割合が大きい処理ほど、右の列に近づく。
 - A では API Gateway のアクセスログとメトリクス（4xx / 5xx、レイテンシ、統合レイテンシ）が手に入る。B では Lambda の関数 URL 用メトリクス（`UrlRequestCount`、`Url4xxCount`、`Url5xxCount` など）と CloudFront のログで代替する。
 - B で OAC を使う場合、`PUT` と `POST` のリクエストでは、クライアントがボディの SHA256 を計算して `x-amz-content-sha256` ヘッダーに入れる必要がある。Lambda は署名なしのペイロードを受け付けないためである。ブラウザのフォーム送信や、ヘッダーを制御できない外部サービスからの Webhook では、この制約がそのまま障害になる。回避するには、次の三つのどれかを選ぶ。
   - クライアント側でハッシュを付ける実装を入れる。
-  - OAC を外し、オリジンリクエストで動く Lambda@Edge にボディを含めて SigV4 署名させる[^edge-sign]。クライアントは何も付けなくてよいが、Lambda@Edge に渡るボディは 1 MB で切り詰められるので、それより大きいボディは署名が合わずに失敗する。書き込みのたびに Lambda@Edge の料金と実行時間が加わり、us-east-1 に置く Lambda@Edge をアプリケーションとは別に管理することになる。また、署名が `Authorization` ヘッダーを上書きするので、アプリケーションはこのヘッダーで認証できない。
+  - OAC を外し、オリジンリクエストで動く Lambda@Edge にボディを含めて SigV4 署名させる（2 章の B'）。クライアントは何も付けなくてよいが、1 MB を超えるボディは受けられない。ほかの制約は B' の節を参照。
   - OAC を外して秘密ヘッダーによる検証に切り替える（その場合、関数 URL は認証タイプ `NONE` で公開されることになる）。
 - B ではレート制限を API Gateway に任せられないので、CloudFront の WAF レートベースルールと予約同時実行数で守ることになる。予約同時実行数は関数全体の上限であり、特定のクライアントだけを絞ることはできない。
 - C の OAC では、`PUT`、`POST`、`PATCH` のリクエストを CloudFront がボディを署名に含めずに署名する。B のような `x-amz-content-sha256` の制約がなく、ブラウザのフォーム送信や外部サービスの Webhook も CloudFront 経由で受けられる。
@@ -239,16 +247,16 @@ C が有利になるのは、次の三つがすべてそろう場合である。
 
 1. **オリジンを CloudFront からしか呼べないようにしたい。** 関数 URL を認証タイプ `NONE` で公開すると、CloudFront の WAF やレート制限を通らずに関数 URL を直接呼び出せる。大量のリクエストで Lambda の費用がかさむのを防ぎたいなら、OAC で閉じる必要がある。アプリケーションの認証や Webhook の署名検証で十分と割り切れるなら、B の関数 URL を公開したままでもよく、C の利点はなくなる。
 2. **書き込みを送るクライアントのコードを変えられない。** JavaScript を使わない HTML フォームの送信、外部サービス（Stripe、GitHub、Slack など）の Webhook、取引先のシステムからの送信がこれにあたる。自前の SPA やモバイルアプリなら、送信前にボディの SHA256 を計算してヘッダーに入れればよい。ブラウザでは `crypto.subtle.digest` で計算できるので、B でも数行の追加で済む。
-3. **Lambda@Edge で回避できない、または回避したくない。** ボディが 1 MB 以下なら、B でも Lambda@Edge で CloudFront 側に署名させられる。ただし、Lambda@Edge という部品と、リクエストごとの費用と実行時間が加わる。ファイルのアップロードのように 1 MB を超えるボディを受ける場合は、この方法が使えない。
+3. **Lambda@Edge で回避できない、または回避したくない。** ボディが 1 MB 以下なら、B'（Lambda@Edge で署名）にして CloudFront 側に署名させられる。ただし、Lambda@Edge という部品と、オリジンへのリクエストごとの費用と実行時間が加わる。ファイルのアップロードのように 1 MB を超えるボディを受ける場合は、この方法が使えない。
 
 具体的には次のようになる。
 
-| アプリケーションの例                        | C が有利か | 理由                                                                                                                                             |
-| ------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 自前の SPA から JSON を `POST` する管理画面 | いいえ     | クライアントでハッシュを付けられる                                                                                                               |
-| JavaScript を使わない問い合わせフォーム     | 場合による | オリジンを閉じたいなら C が有利。ただしボディが小さいので、B でも Lambda@Edge で回避できる                                                       |
-| Stripe の決済 Webhook を受ける API          | 場合による | Stripe の署名検証で送信元を確かめられるので、関数 URL を公開してよければ B のままでよい                                                          |
-| 画像や PDF のアップロードを受けるサービス   | はい       | ボディが 1 MB を超えるので Lambda@Edge で回避できない。ただし、B でも S3 の署名付き URL で S3 に直接アップロードさせれば、この問題自体がなくなる |
+| アプリケーションの例                        | C が有利か | 理由                                                                                                                                      |
+| ------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 自前の SPA から JSON を `POST` する管理画面 | いいえ     | クライアントでハッシュを付けられる                                                                                                        |
+| JavaScript を使わない問い合わせフォーム     | 場合による | オリジンを閉じたいなら C が有利。ただしボディが小さいので、B' にすれば回避できる                                                          |
+| Stripe の決済 Webhook を受ける API          | 場合による | Stripe の署名検証で送信元を確かめられるので、関数 URL を公開してよければ B のままでよい                                                   |
+| 画像や PDF のアップロードを受けるサービス   | はい       | ボディが 1 MB を超えるので B' でも回避できない。ただし、B でも S3 の署名付き URL で S3 に直接アップロードさせれば、この問題自体がなくなる |
 
 #### まとめ
 
