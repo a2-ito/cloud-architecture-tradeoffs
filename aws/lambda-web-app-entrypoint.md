@@ -22,11 +22,11 @@ Lambda を HTTP で呼び出すには、HTTPS のエンドポイントをどこ�
 
 ## 2. 構成
 
+<!-- 図は draw.io で images/lambda-web-app-entrypoint-*.drawio.svg を開けば編集できる -->
+
 ### A. CloudFront + API Gateway + Lambda
 
-```
-Client ─▶ CloudFront ─▶ API Gateway (Regional) ─▶ Lambda
-```
+![CloudFront + API Gateway + Lambda の構成図](images/lambda-web-app-entrypoint-a.drawio.svg)
 
 - API Gateway は Regional エンドポイントで作る。Edge-optimized を選ぶと AWS 管理の CloudFront が内部に入り、自前の CloudFront と二重になるためである。
 - API Gateway には REST API と HTTP API の二種類がある。REST API は機能が多く高価で、HTTP API は機能を絞った代わりに安い。以下では両者を区別して書く。
@@ -34,9 +34,7 @@ Client ─▶ CloudFront ─▶ API Gateway (Regional) ─▶ Lambda
 
 ### B. CloudFront + 関数 URL + Lambda
 
-```
-Client ─▶ CloudFront ─(OAC / SigV4)─▶ Lambda Function URL ─▶ Lambda
-```
+![CloudFront + 関数 URL + Lambda の構成図](images/lambda-web-app-entrypoint-b.drawio.svg)
 
 - 関数 URL の認証タイプを `AWS_IAM` にし、CloudFront の **オリジンアクセスコントロール（OAC）** で SigV4 署名を付けさせる。これで CloudFront 以外からの呼び出しを拒否できる。
 - Lambda のリソースベースポリシーで、CloudFront のサービスプリンシパルに `lambda:InvokeFunctionUrl` と `lambda:InvokeFunction` の両方を許可する必要がある[^oac]。
@@ -44,9 +42,7 @@ Client ─▶ CloudFront ─(OAC / SigV4)─▶ Lambda Function URL ─▶ Lambd
 
 ### C. CloudFront + Lambda Web Functions
 
-```
-Client ─▶ CloudFront ─(OAC / SigV4)─▶ Web Function endpoint ─▶ Web Function（HTTP サーバー）
-```
+![CloudFront + Lambda Web Functions の構成図](images/lambda-web-app-entrypoint-c.drawio.svg)
 
 - アプリケーションは Express や Hono のような HTTP サーバーとして書き、環境変数 `AWS_LAMBDA_HTTP_ENDPOINT` のホストとポートで待ち受ける。ハンドラーへの書き換えや Lambda Web Adapter は要らない。
 - 一つの実行環境が複数のリクエストを同時に処理する（既定 64、最大 128）。A と B では一つの実行環境が一度に一つのリクエストしか処理しない。
