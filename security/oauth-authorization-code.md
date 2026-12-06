@@ -2,7 +2,8 @@
 
 OAuth 2.0 でアクセストークンを取るときに、どのフローをどう守って使うかを比べる。
 中心は **認可コードフロー** で、それを **client_secret**、**PKCE**、**BFF（Backend for Frontend）** のどれで守るかを並べる。
-あわせて、用途が違う Client Credentials と Device Authorization Grant、使うべきでない Implicit と Resource Owner Password Credentials の扱いも整理する。
+あわせて、用途が違う Client Credentials、Device Authorization Grant、Token Exchange などのグラントと、使うべきでない Implicit と Resource Owner Password Credentials の扱いも整理する。
+それぞれのフローが OAuth 1.0（1.0a）、2.0、2.1 のどれで定義され、2.1 でどう扱われるかも併記する。
 
 本ファイルは特定のクラウドに依存しないので、`security/` に置く。
 
@@ -26,7 +27,22 @@ PKCE は認可コードフローに足す **拡張** であり、client_secret �
 - クライアントの種類は次の 2 つに分ける。
   - **機密クライアント（confidential client）**: secret などの認証情報をサーバー側に安全に持てる。サーバーで動く Web アプリ、BFF など。
   - **公開クライアント（public client）**: 認証情報を安全に持てない。ブラウザだけで動く SPA、スマートフォンやデスクトップのネイティブアプリなど。配布物に secret を埋め込んでも、取り出せるので秘密にならない。
-- PAR（RFC 9126）、DPoP（RFC 9449）、private_key_jwt などの強化策は、必要に応じて触れるにとどめる。
+- PAR（RFC 9126）、DPoP（RFC 9449）、private_key_jwt などの強化策は、3 章で一覧にするにとどめ、詳しくは扱わない。
+
+### OAuth 1.0 / 1.0a / 2.0 / 2.1 の違い
+
+本文で「2.0」と書くときは RFC 6749 とその拡張の RFC を、「2.1」と書くときは執筆時点のドラフト（draft-17）を指す。
+
+| 版         | 公開                                                              | 状態                 | 特徴                                                                                                                                                                                                                                                                      |
+| ---------- | ----------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OAuth 1.0  | 2007 年 12 月（コミュニティの仕様）                               | 1.0a に置き換わった  | リクエストごとに、クライアントの secret とトークンの secret で署名する（HMAC-SHA1 など）。TLS を前提にしない。認可の途中でセッション固定攻撃（session fixation）を受ける脆弱性があった                                                                                    |
+| OAuth 1.0a | 2009 年 6 月。RFC 5849（2010 年 4 月、Informational）[^rfc5849]   | 新規には採用されない | `oauth_verifier` を足して 1.0 の脆弱性を直した版。利用者の認可を得るフローは 1 種類（リクエストトークン → 利用者の認可 → アクセストークン）だけで、2.0 のように用途別のグラントには分かれていない。X（旧 Twitter）の API のように、今も 1.0a を受け付けるものが残っている |
+| OAuth 2.0  | RFC 6749 / RFC 6750（2012 年 10 月）[^rfc6749]                    | 現行                 | 署名をやめ、TLS とベアラートークンで守る形にした。1.0 との互換性はない。グラントを認可コード、Implicit、ROPC、Client Credentials の 4 種類とリフレッシュトークンに分け、PKCE や Device Authorization Grant などは別の RFC の拡張で足していった                            |
+| OAuth 2.1  | Internet-Draft（draft-17、2026 年 10 月）。RFC 化はまだ[^oauth21] | 策定中               | 新しいプロトコルではなく、2.0 と拡張・BCP をまとめ直し、安全な使い方だけを残したもの。PKCE の必須化、Implicit と ROPC の削除、redirect_uri の完全一致、クエリ文字列でのベアラートークン送信の禁止、PKCE の `plain` の禁止などが入る                                       |
+
+2.1 の中核のグラントは、認可コード（PKCE 付き）、Client Credentials、リフレッシュトークンの 3 つである。
+Device Authorization Grant などは、2.1 でも拡張として扱われる[^oauth21]。
+Token Exchange など、それ以外のグラントは 2.1 では触れられていないが、2.1 の拡張グラントの仕組みでそのまま併用できる。
 
 ## 2. 構成
 
@@ -44,10 +60,9 @@ PKCE は認可コードフローに足す **拡張** であり、client_secret �
 
 ### A. 認可コード + client_secret（PKCE なし）
 
-```
-(1) 認可リクエスト: client_id, redirect_uri, state
-(3) トークン交換:   code + client_secret
-```
+![認可コード + client_secret のシーケンス図](images/oauth-authorization-code-a.drawio.svg)
+
+**版**: OAuth 2.0（RFC 6749 4.1 節）で定義。OAuth 1.0a の 3 段のフローが前身にあたる。2.1 では PKCE なしの形は原則として認められない（OIDC の `nonce` を使う機密クライアントだけ例外）。
 
 - 従来のサーバーサイドの Web アプリの形で、RFC 6749 の基本形である。
 - 認可コードが漏れても、攻撃者は client_secret を持たないので、自分ではトークンに交換できない。
@@ -57,10 +72,9 @@ PKCE は認可コードフローに足す **拡張** であり、client_secret �
 
 ### B. 認可コード + PKCE（公開クライアント）
 
-```
-(1) 認可リクエスト: client_id, redirect_uri, code_challenge = SHA256(code_verifier), code_challenge_method = S256
-(3) トークン交換:   code + code_verifier（secret なし）
-```
+![認可コード + PKCE のシーケンス図](images/oauth-authorization-code-b.drawio.svg)
+
+**版**: OAuth 2.0 の認可コードフローに、拡張の PKCE（RFC 7636、2015 年）[^rfc7636]を足したもの。2.1 では PKCE が本体に取り込まれ、認可コードフローの標準形になる。`code_challenge_method` の `plain` は 2.1 では禁止で、`S256` だけを使う。
 
 - クライアントはフローのたびに使い捨ての乱数（code_verifier）を作り、そのハッシュだけを (1) で送る。(3) で元の値を出せるのは、フローを始めたクライアントだけである。
 - secret を持てない SPA やネイティブアプリのための形で、RFC 9700 は公開クライアントに PKCE を必須（MUST）としている[^rfc9700]。
@@ -71,10 +85,9 @@ PKCE は認可コードフローに足す **拡張** であり、client_secret �
 
 ### C. 認可コード + client_secret + PKCE（機密クライアント）
 
-```
-(1) 認可リクエスト: client_id, redirect_uri, state, code_challenge
-(3) トークン交換:   code + code_verifier + client_secret（または private_key_jwt など）
-```
+![認可コード + client_secret + PKCE のシーケンス図](images/oauth-authorization-code-c.drawio.svg)
+
+**版**: OAuth 2.0（RFC 6749）+ PKCE（RFC 7636）。private_key_jwt は RFC 7523[^rfc7523] と OpenID Connect Core で定義されたクライアント認証の方式である。2.1 では機密クライアントの標準形になる。
 
 - A と B を重ねた形で、クライアントの認証と、認可コードとセッションの結びつけの両方を得る。
 - 機密クライアントにとっての現在の標準形である。OAuth 2.1 のドラフトでは、OIDC の `nonce` を使う機密クライアントを除き、すべてのクライアントに PKCE を求めている[^oauth21]。
@@ -83,10 +96,9 @@ PKCE は認可コードフローに足す **拡張** であり、client_secret �
 
 ### D. BFF（Backend for Frontend）
 
-```
-SPA ─(Cookie セッション)─▶ BFF（機密クライアント、C の構成）─(アクセストークン)─▶ API
-                            └─ トークンはサーバー側にだけ置く
-```
+![BFF のシーケンス図](images/oauth-authorization-code-d.drawio.svg)
+
+**版**: OAuth のやり取りは C と同じ（2.0 + PKCE、2.1 の標準形）。BFF という構成は、2.0 の BCP である RFC 10017 で整理されたもので、2.1 の本体には入らない。
 
 - SPA の背後に置いたサーバー（BFF）が機密クライアントとして C の構成で OAuth を行い、トークンはサーバー側にだけ保持する。ブラウザとは `HttpOnly`、`Secure`、`SameSite` を付けた Cookie のセッションでやり取りし、API の呼び出しは BFF が中継する。
 - RFC 10017 はブラウザで動くアプリの構成を安全な順に BFF、Token-Mediating Backend、ブラウザ内の OAuth クライアント（B）の 3 つに整理し、業務用、機密性の高いアプリ、個人データを扱うアプリには BFF を強く推奨している[^rfc10017]。
@@ -96,23 +108,33 @@ SPA ─(Cookie セッション)─▶ BFF（機密クライアント、C の構�
 
 ### E. Token-Mediating Backend
 
+![Token-Mediating Backend のシーケンス図](images/oauth-authorization-code-e.drawio.svg)
+
+**版**: D と同じく、OAuth のやり取りは C と同じで、構成は RFC 10017 で整理されたもの。
+
 - バックエンドが機密クライアントとしてトークンを取り、アクセストークンだけをブラウザに渡す。API はブラウザから直接呼ぶ。
 - BFF より中継の負荷が軽いが、アクセストークンはブラウザに出るので、XSS で盗まれうる。XSS でバックエンドに新しいアクセストークンを出させることもできる。リフレッシュトークンはバックエンドに残せる。
 - RFC 10017 は、BFF のように API を中継できない事情があるときに検討する構成としている[^rfc10017]。
 
 ### 用途が違うフロー
 
-| フロー                                           | 用途                                                                     | 補足                                                                                           |
-| ------------------------------------------------ | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| Client Credentials                               | 利用者が介在しない、サーバー同士の呼び出し（バッチ、マイクロサービス間） | 機密クライアント専用。利用者の権限ではなく、クライアント自身の権限でトークンを取る             |
-| Device Authorization Grant（RFC 8628）[^rfc8628] | テレビ、CLI など、ブラウザがないか入力が難しい端末                       | 端末に表示したコードを、利用者が別の端末のブラウザで入力して認可する。フィッシングに注意が要る |
+| フロー                                                     | 定義された版                                                      | 2.1 での扱い                                                               | 用途                                                                     | 補足                                                                                                                                                                                     |
+| ---------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Client Credentials                                         | 2.0（RFC 6749 4.4 節）                                            | 中核のグラントとして残る                                                   | 利用者が介在しない、サーバー同士の呼び出し（バッチ、マイクロサービス間） | 機密クライアント専用。利用者の権限ではなく、クライアント自身の権限でトークンを取る                                                                                                       |
+| Refresh Token                                              | 2.0（RFC 6749 6 節）                                              | 中核のグラントとして残る。公開クライアントには送信者制約か使い捨てを求める | 期限が切れたアクセストークンを、利用者の操作なしで取り直す               | 単独では使わず、認可コードフローなどで得たリフレッシュトークンを使う                                                                                                                     |
+| Device Authorization Grant（RFC 8628）[^rfc8628]           | 2.0 の拡張（2019 年）                                             | 拡張のまま                                                                 | テレビ、CLI など、ブラウザがないか入力が難しい端末                       | 端末に表示したコードを、利用者が別の端末のブラウザで入力して認可する。フィッシングに注意が要る                                                                                           |
+| Token Exchange（RFC 8693）[^rfc8693]                       | 2.0 の拡張（2020 年）                                             | 言及なし（拡張グラントとして併用可）                                       | 受け取ったトークンを、別の相手や別の権限向けのトークンに取り替える       | API が利用者のトークンを受けて下流の API 向けに交換する（委任）ときや、外部の ID トークンをクラウドのトークンに替えるときに使う。Google Cloud の Workload Identity 連携の STS がこの形式 |
+| JWT Bearer（RFC 7523）[^rfc7523]                           | 2.0 の拡張（2015 年）                                             | 参考文献に挙がるだけ（拡張グラントとして併用可）                           | 署名した JWT を出して、アクセストークンを取る                            | Google Cloud のサービスアカウントの鍵でトークンを取るときがこの形式。秘密鍵の管理が要るので、Workload Identity 連携などで鍵を持たない形に移ることが多い                                  |
+| SAML 2.0 Bearer（RFC 7522）[^rfc7522]                      | 2.0 の拡張（2015 年）                                             | 言及なし（拡張グラントとして併用可）                                       | SAML のアサーションを OAuth のアクセストークンに替える                   | 既存の SAML の IdP と API をつなぐときに限られ、新しく選ぶことは少ない                                                                                                                   |
+| CIBA（Client-Initiated Backchannel Authentication）[^ciba] | OpenID Foundation の仕様（2021 年）。2.0 の拡張グラントとして定義 | 言及なし（拡張グラントとして併用可）                                       | 操作している端末とは別の端末（スマートフォンなど）に通知して認可させる   | コールセンターや店頭の端末で、利用者が自分のスマートフォンで承認する用途。対応している IdP は限られる                                                                                    |
 
 ### 使うべきでないフロー
 
-| フロー                                      | 状況                                                                                                                                                                        |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Implicit（`response_type=token`）           | RFC 9700 は使わないこと（SHOULD NOT）としている。アクセストークンが URL に載って漏れやすい。OAuth 2.1 では削除される。SPA は B か D に移る                                  |
-| Resource Owner Password Credentials（ROPC） | RFC 9700 は使ってはならない（MUST NOT）としている。クライアントが利用者のパスワードを直接受け取るため、多要素認証やフェデレーションとも相性が悪い。OAuth 2.1 では削除される |
+| フロー                                      | 定義された版           | 2.1 での扱い | 状況                                                                                                                                              |
+| ------------------------------------------- | ---------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Implicit（`response_type=token`）           | 2.0（RFC 6749 4.2 節） | 削除         | RFC 9700 は使わないこと（SHOULD NOT）としている。アクセストークンが URL に載って漏れやすい。SPA は B か D に移る                                  |
+| Resource Owner Password Credentials（ROPC） | 2.0（RFC 6749 4.3 節） | 削除         | RFC 9700 は使ってはならない（MUST NOT）としている。クライアントが利用者のパスワードを直接受け取るため、多要素認証やフェデレーションとも相性が悪い |
+| OAuth 1.0a の署名によるフロー               | 1.0a（RFC 5849）       | 対象外       | 2.0 とは互換性のない別のプロトコルである。まだ 1.0a しか受け付けない API を呼ぶ場合を除き、新しく使わない                                         |
 
 ## 3. トレードオフ
 
@@ -129,6 +151,20 @@ SPA ─(Cookie セッション)─▶ BFF（機密クライアント、C の構�
 
 A、C、D でも、XSS の間に利用者のセッションで API を呼ばせることは防げない。
 E は XSS の行を除いて D と同じである。XSS では、アクセストークンは盗まれうるが、リフレッシュトークンは守れる。
+
+### さらに固める拡張仕様
+
+ここまでの構成に足して、トークンやリクエストをさらに守る拡張がある。
+いずれも 2.0 の拡張（RFC など）で、2.1 でも本体の規定ではない。2.1 の本体は送信者制約という考え方には触れるが、DPoP や mTLS などの具体的な方式は拡張に任せている。
+金融向けのプロファイル（FAPI 2.0）は、これらのいくつかを必須にしている。
+
+| 拡張                                   | 版                    | 守るもの                                                                                                       | 代わりに増えるもの                                                        |
+| -------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| PAR（RFC 9126）[^rfc9126]              | 2.0 の拡張（2021 年） | 認可リクエストの中身を先にサーバー間で送り、ブラウザには参照用の ID だけを渡す。改ざんと漏えいを防ぐ           | 認可リクエストの前に 1 往復。クライアント認証と組み合わせると効果が大きい |
+| JAR（RFC 9101）[^rfc9101]              | 2.0 の拡張（2021 年） | 認可リクエストを署名した JWT にし、改ざんを防ぐ                                                                | クライアントの鍵の管理                                                    |
+| DPoP（RFC 9449）[^rfc9449]             | 2.0 の拡張（2023 年） | トークンをクライアントの鍵に結びつけ（送信者制約）、盗まれたトークンを使えなくする。公開クライアントでも使える | リクエストごとの署名、API 側での検証、IdP と API の両方の対応             |
+| mTLS（RFC 8705）[^rfc8705]             | 2.0 の拡張（2020 年） | クライアント証明書でクライアントを認証し、トークンを証明書に結びつける                                         | 証明書の発行と更新。ブラウザやモバイルでは使いにくい                      |
+| private_key_jwt（RFC 7523、OIDC Core） | 2.0 の拡張（2015 年） | 共有の secret の代わりに、秘密鍵で署名した JWT でクライアントを認証する                                        | 鍵の管理（ただし IdP に渡すのは公開鍵だけで済む）                         |
 
 ### 性能
 
@@ -179,7 +215,29 @@ E は XSS の行を除いて D と同じである。XSS では、アクセスト
 
 [^rfc10017]: [RFC 10017: OAuth 2.0 for Browser-Based Applications](https://www.rfc-editor.org/rfc/rfc10017.html)（BCP 212、2026 年 8 月）を参照。XSS の影響は 5.1 節、構成のパターンは 6 章（ブラウザ内クライアントの PKCE、CSRF、リフレッシュトークンは 6.3.2）、非推奨の構成は 7 章。
 
-[^oauth21]: [The OAuth 2.1 Authorization Framework](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/)（Internet-Draft、draft-17、2026 年 10 月）を参照。PKCE は 7.5.1.1 節。RFC として公開されるまでに内容が変わることがある。
+[^oauth21]: [The OAuth 2.1 Authorization Framework](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/)（Internet-Draft、draft-17、2026 年 10 月 31 日）を参照。グラントの種類は 1.3 節と 4 章、拡張グラントは 4.4 節、拡張の一覧は付録 D、PKCE は 7.5.1.1 節、`plain` の禁止は 7.5.2 節、2.0 との違いは 10 章。RFC として公開されるまでに内容が変わることがある。
+
+[^rfc5849]: [RFC 5849: The OAuth 1.0 Protocol](https://www.rfc-editor.org/rfc/rfc5849.html) を参照。1.0a の内容を Informational の RFC にしたもの。
+
+[^rfc6749]: [RFC 6749: The OAuth 2.0 Authorization Framework](https://www.rfc-editor.org/rfc/rfc6749.html) と [RFC 6750: Bearer Token Usage](https://www.rfc-editor.org/rfc/rfc6750.html) を参照。
+
+[^rfc7636]: [RFC 7636: Proof Key for Code Exchange by OAuth Public Clients](https://www.rfc-editor.org/rfc/rfc7636.html) を参照。
+
+[^rfc7523]: [RFC 7523: JWT Profile for OAuth 2.0 Client Authentication and Authorization Grants](https://www.rfc-editor.org/rfc/rfc7523.html) を参照。認可グラントとしての使い方は 2.1 節、クライアント認証としての使い方は 2.2 節。
+
+[^rfc7522]: [RFC 7522: SAML 2.0 Profile for OAuth 2.0 Client Authentication and Authorization Grants](https://www.rfc-editor.org/rfc/rfc7522.html) を参照。
+
+[^rfc8693]: [RFC 8693: OAuth 2.0 Token Exchange](https://www.rfc-editor.org/rfc/rfc8693.html) を参照。
+
+[^ciba]: [OpenID Connect Client-Initiated Backchannel Authentication Flow - Core 1.0](https://openid.net/specs/openid-client-initiated-backchannel-authentication-core-1_0.html) を参照。
+
+[^rfc9126]: [RFC 9126: OAuth 2.0 Pushed Authorization Requests](https://www.rfc-editor.org/rfc/rfc9126.html) を参照。
+
+[^rfc9101]: [RFC 9101: The OAuth 2.0 Authorization Framework: JWT-Secured Authorization Request (JAR)](https://www.rfc-editor.org/rfc/rfc9101.html) を参照。
+
+[^rfc9449]: [RFC 9449: OAuth 2.0 Demonstrating Proof of Possession (DPoP)](https://www.rfc-editor.org/rfc/rfc9449.html) を参照。
+
+[^rfc8705]: [RFC 8705: OAuth 2.0 Mutual-TLS Client Authentication and Certificate-Bound Access Tokens](https://www.rfc-editor.org/rfc/rfc8705.html) を参照。
 
 [^rfc8252]: [RFC 8252: OAuth 2.0 for Native Apps](https://www.rfc-editor.org/rfc/rfc8252.html) を参照。外部ユーザーエージェントは 4 章、ループバックへのリダイレクトは 7.3 節。
 
