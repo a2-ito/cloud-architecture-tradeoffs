@@ -106,6 +106,27 @@ Google ログインを付けるときに決めることは、主に次の三つ�
 - F は認証の仕組みをアプリに一切持たない。運用はポリシーのメールアドレスを足し引きするだけである。ただし、Access を通らずにアプリに届く経路（Workers の `*.workers.dev` の URL、オリジンサーバーの IP アドレスへの直接アクセス）を閉じておかないと、保護が素通りになる。
 - MFA は、Google ログインだけなら Google アカウント側の 2 段階認証に任せられる。ただし有効にするかどうかは利用者次第で、アプリからは強制できない。それで足りるなら、Auth0 の無料プランで MFA が使えないことも問題にならない。
 
+### OAuth クライアントの作成と Terraform での自動化
+
+Google の OAuth クライアントと同意画面は、Google Cloud のコンソールで手で作るしかない。
+普通の Web アプリ向けのクライアントを作る公開 API がなく、Terraform の Google プロバイダーにもそのリソースがないためである。
+唯一あった `google_iap_brand` と `google_iap_client` は IAP（Identity-Aware Proxy）用で、組織内向けの同意画面しか作れないうえ、裏の IAP OAuth Admin API は 2026 年 3 月 19 日で停止する予定と告知されていた[^iap-oauth-api]。
+`gcloud iam oauth-clients` は名前が似ているが、Workforce Identity 連携のためのもので、Google ログインには使えない。
+
+| 構成                 | Google の OAuth クライアント                             | Google 側に登録するリダイレクト URI | Google 以外の設定を Terraform で書くリソース                                                       |
+| -------------------- | -------------------------------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
+| A: 直接              | 手で作る                                                 | アプリの URL（アプリごと）          | なし（アプリの設定ファイルと環境変数）                                                             |
+| B: Firebase          | コンソールで Google ログインを有効にすると自動で作られる | 自動で登録される                    | `google_identity_platform_default_supported_idp_config`（Client ID と Secret が必須）              |
+| C: Cognito           | 手で作る                                                 | Cognito のドメイン                  | `aws_cognito_identity_provider`                                                                    |
+| D: Auth0             | 開発中は Auth0 の開発用キーで代用できる。本番は手で作る  | Auth0 のドメイン                    | Auth0 プロバイダーの `auth0_connection`（`strategy = "google-oauth2"`）                            |
+| E: Supabase          | 手で作る                                                 | Supabase のドメイン                 | Supabase の Management API（`PATCH /v1/projects/{ref}/config/auth`）で設定できる[^supabase-config] |
+| F: Cloudflare Access | 手で作る                                                 | `<チーム名>.cloudflareaccess.com`   | `cloudflare_zero_trust_access_identity_provider`                                                   |
+
+- Google Cloud のコンソールを一度も開かずに済むのは B だけである。ただしそれは Firebase コンソールで Google ログインを有効にした場合で、Terraform で同じ設定をするときは Client ID と Secret を渡す必要があり、どこかで作ったクライアントが要る。B を選ぶなら、Google ログインの有効化だけはコンソールで行い、残り（Firestore のルール、Hosting など）を Terraform や Firebase CLI で管理するのが手間が少ない。
+- B 以外は、Google のクライアントを最初の 1 回だけ手で作り、Client ID と Secret を Secret Manager や SSM Parameter Store に入れて、残りを Terraform で書く形になる。手で作る部分は数分で終わる。
+- C、D、F は Google 側に登録するリダイレクト URI がサービスのドメイン一つで済むので、アプリやステージを増やしても Google 側の設定を変えなくてよい。A はアプリやステージを増やすたびに、Google のクライアントにリダイレクト URI を足す。
+- 個人のアプリが複数あるなら、一つのクライアントにリダイレクト URI を並べて使い回すこともできる。その場合は同意画面のアプリ名も共通になるので、特定のアプリ名ではない名前にしておく。
+
 ### コスト
 
 認証サービスそのものの月額を、MAU（その月にログインしたユーザー数）ごとに並べる。
@@ -147,6 +168,7 @@ F は MAU ではなくユーザー数で数え、有料プランの料金は 1 �
 
 - バックエンドが AWS にあり、API Gateway や ALB で JWT を検証したい → **C（Cognito）**。ログイン画面の見た目にこだわらなければ Lite で足りる。
 - フロントエンド中心で、Firestore や Cloud Storage も使う → **B（Firebase）**。セキュリティルールと認証がそのままつながる。
+- Google Cloud のコンソールで OAuth クライアントを作りたくない → **B（Firebase）**。Google ログインを有効にするだけでクライアントが自動で作られる。
 - DB も含めて一つのサービスに任せたい、RLS でブラウザから直接 DB を触りたい → **E（Supabase）**。止まってほしくないなら Pro にする前提で考える。
 - Google 以外の IdP をたくさん足す予定がある、B2B 向けに組織ごとのログインを付けたい → **D（Auth0）**。25,000 MAU を超える見込みがあるなら、有料プランの料金を先に確かめておく。
 - 外部の認証サービスに依存したくない、Cloudflare の上で完結させたい → **A（直接）**。Workers、D1、Better Auth（または Auth.js）で組む。ライブラリの更新を自分で追う覚悟が要る。
@@ -166,6 +188,10 @@ AWS なら C、Google Cloud や Firebase なら B、Cloudflare なら A か F �
 [^auth0-price]: [Auth0 Pricing](https://auth0.com/pricing)
 
 [^supabase-price]: [Supabase Pricing](https://supabase.com/pricing)。Pro の月 25 USD には Micro インスタンス 1 台分のコンピュートクレジット（月 10 USD）が含まれる。
+
+[^iap-oauth-api]: [Migrate from the IAP OAuth Admin API](https://docs.cloud.google.com/iap/docs/deprecations/migrate-oauth-client)、[IAP deprecations](https://docs.cloud.google.com/iap/docs/deprecations)。新しいプロジェクトでは 2026 年 1 月 19 日に先に使えなくなった。
+
+[^supabase-config]: [Update a project's auth config](https://supabase.com/docs/reference/api/v1-update-auth-service-config)。`external_google_enabled`、`external_google_client_id` などを設定する。Supabase の公式 Terraform プロバイダーもある。
 
 [^cf-access]: [Zero Trust Plans | Cloudflare](https://www.cloudflare.com/plans/zero-trust-services/)。有料プランの 7 USD は年払いの場合。
 
