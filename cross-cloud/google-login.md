@@ -3,7 +3,7 @@
 個人で作る Web アプリに「Google でログイン」を付けるとき、認証をどこに任せるかを比べる。
 候補は **Google OAuth をアプリから直接使う**、**Firebase Authentication**、**Amazon Cognito**、**Auth0**、**Supabase Auth**、**Cloudflare Access** の六つである。
 
-どの構成でも、Google Cloud のプロジェクトで OAuth クライアント（Client ID と Client Secret）を自分で発行するところは同じである（Firebase だけは Google ログインを有効にすると自動で作られる）。
+どの構成でも、Google Cloud のプロジェクトで OAuth クライアント（Client ID と Client Secret）を本番では自分で発行するところは同じである（Firebase だけは Google ログインを有効にすると自動で作られ、Auth0 は開発中に限って Auth0 の開発用キーで代用できる）。
 違いは、Google から返ってきた結果を受け取り、ユーザーを管理し、セッションを発行する役目を、誰が受け持つかにある。
 
 本ファイルは [README](../README.md) の「クラウドごとの構成」の代わりに、六つの構成を並べる。
@@ -21,6 +21,7 @@ Google ログインを付けるときに決めることは、主に次の三つ�
 - 個人開発で、利用者は自分だけか、一般に公開しても多くて数万人とする。
 - ログイン方法は Google が主で、あとから GitHub や Apple を足すかもしれない程度とする。メールアドレスとパスワードでのログインは必須にしない。
 - Google に求めるスコープは `openid`、`email`、`profile` だけとする。この三つは Google の審査が要らないスコープで、Drive や Gmail などの API を呼ぶ場合は対象外とする。
+- Google の OAuth 同意画面は、公開ステータスを「本番環境」にしておく。「テスト」のままだと、登録したテストユーザー（100 人まで）しかログインできない。ロゴを表示するにはブランドの確認が要るので、急ぐならロゴなしで公開する。
 - 料金は 2026 年 12 月時点の公開価格で、為替は考えない。
 
 ## 2. 構成
@@ -44,8 +45,8 @@ Google ログインを付けるときに決めることは、主に次の三つ�
 - Firebase プロジェクトで Google ログインを有効にすると、Google の OAuth クライアントが自動で作られる。リダイレクト先は `https://<プロジェクト ID>.firebaseapp.com/__/auth/handler` になる。
 - ブラウザで Firebase の SDK（`signInWithPopup` など）を呼ぶと、ログイン後に Firebase の ID トークン（JWT）が手に入る。アプリの API は Admin SDK か公開鍵でこの JWT を検証する。
 - Firestore や Cloud Storage を使うなら、セキュリティルールで `request.auth.uid` を使ってユーザーごとに読み書きを制限できる。
-- 料金は Identity Platform（Google Cloud 側の同じ仕組み）の料金表に従い、Google などのソーシャルログインは 50,000 MAU まで無料、それを超えると 1 MAU あたり 0.0055 USD から[^firebase-price]。
-- アカウント選択画面には `<プロジェクト ID>.firebaseapp.com` が出る。独自ドメインにするには、Firebase Hosting に独自ドメインを付け、SDK の `authDomain` をそのドメインにする。
+- Identity Platform（Google Cloud 側の同じ仕組み）にアップグレードした場合の料金表では、Google などのソーシャルログインは 50,000 MAU まで無料、それを超えると 1 MAU あたり 0.0055 USD から[^firebase-price]。
+- アカウント選択画面には `<プロジェクト ID>.firebaseapp.com` が出る。独自ドメインにするには、Firebase Hosting に独自ドメインを付け、SDK の `authDomain` をそのドメインにしたうえで、Google の OAuth クライアントのリダイレクト URI に `https://<独自ドメイン>/__/auth/handler` を足す。
 
 ### C. Amazon Cognito
 
@@ -53,18 +54,18 @@ Google ログインを付けるときに決めることは、主に次の三つ�
 
 - Cognito のユーザープールを作り、Google をソーシャル ID プロバイダーとして登録する。Google 側のリダイレクト URI は `https://<ドメイン>.auth.<リージョン>.amazoncognito.com/oauth2/idpresponse` になる。
 - ログイン画面は Cognito がホストする。**Essentials** 以上のプランではマネージドログイン（画面をビジュアルエディタで調整でき、パスキーにも対応する）、**Lite** プランでは旧来のホスト UI が使える[^cognito-plan]。
-- ログイン後に Cognito の ID トークンとアクセストークン（JWT）が発行される。API Gateway の Cognito オーソライザーや ALB の認証機能にそのまま渡せるので、バックエンドが AWS にある場合はつなぎやすい。
-- 料金は、Google などのソーシャルログインでサインインするユーザーが Lite と Essentials で 10,000 MAU まで無料で、この無料枠は 12 か月で切れない。超えた分は Lite が 1 MAU あたり 0.0055 USD から、Essentials が 0.015 USD である[^cognito-price]。
+- ログイン後に Cognito の ID トークンとアクセストークン（JWT）が発行される。API Gateway の Cognito オーソライザーにそのまま渡せ、ALB でも Cognito 認証アクション（ALB がログインを代行する）や JWT の検証機能と組み合わせられるので、バックエンドが AWS にある場合はつなぎやすい。
+- 料金は、Google などのソーシャルログインでサインインするユーザーが AWS アカウント（または AWS Organizations の組織）ごとに Lite と Essentials を合わせて 10,000 MAU まで無料で、この無料枠は 12 か月で切れない。超えた分は Lite が 1 MAU あたり 0.0055 USD から、Essentials が 0.015 USD である[^cognito-price]。
 - 独自ドメインにするには、`us-east-1` の ACM 証明書を用意してユーザープールにカスタムドメインを付ける。
 
 ### D. Auth0
 
 ![Auth0 の構成図](images/google-login-d.drawio.svg)
 
-- Auth0 のテナントを作り、Google の Social Connection を有効にする。開発中は Auth0 の開発用キーで Google ログインを試せるが、本番では自分の Google OAuth クライアントの Client ID と Client Secret を設定する[^auth0-devkeys]。リダイレクト URI は `https://<テナント>.<リージョン>.auth0.com/login/callback` になる。
+- Auth0 のテナントを作り、Google の Social Connection を有効にする。開発中は Auth0 の開発用キーで Google ログインを試せるが、本番では自分の Google OAuth クライアントの Client ID と Client Secret を設定する[^auth0-devkeys]。リダイレクト URI は `https://<テナントのドメイン>/login/callback`（例: `https://<テナント>.us.auth0.com/login/callback`。独自ドメインを付けたらそのドメイン）になる。
 - ログイン画面は Universal Login（Auth0 がホストする画面）を使う。Actions（ログイン時に実行する JavaScript）でトークンに独自の値を足したり、特定のメールアドレスだけを通したりできる。
 - 無料プランは 25,000 MAU まで使え、独自ドメインも 1 個付けられる（クレジットカードの確認が要る）。ただし MFA は無料プランでは使えず、ログの保持は 1 日である[^auth0-price]。
-- 有料プランは B2C Essentials が 500 MAU で月 35 USD からで、MAU に応じて段階的に上がる[^auth0-price]。無料プランの 25,000 MAU を超えた途端に、この料金表に移る。
+- 有料プランは B2C Essentials が 500 MAU で月 35 USD からで、MAU に応じて段階的に上がる[^auth0-price]。無料プランの 25,000 MAU を超えた途端にこの料金表に移り、30,000 MAU で月 2,100 USD、50,000 MAU で月 3,500 USD になる。段階の途中の MAU は、一つ上の段階の料金で請求される。
 
 ### E. Supabase Auth
 
@@ -80,9 +81,9 @@ Google ログインを付けるときに決めることは、主に次の三つ�
 ![Cloudflare Access の構成図](images/google-login-f.drawio.svg)
 
 - Cloudflare Zero Trust の Access で、アプリのホスト名を保護する。ログイン方法として Google を登録し、ポリシーで通してよいメールアドレスを列挙する。Google 側のリダイレクト URI は `https://<チーム名>.cloudflareaccess.com/cdn-cgi/access/callback` になる。
-- アプリ（Workers、Pages、Cloudflare Tunnel の先の自宅サーバーなど）に届くリクエストには、`Cf-Access-Jwt-Assertion` ヘッダーに Access が署名した JWT が付く。アプリはこれをチームの公開鍵で検証し、`email` クレームでユーザーを見分ける。
+- アプリ（Workers、Pages、Cloudflare Tunnel の先の自宅サーバーなど）に届くリクエストには、`Cf-Access-Jwt-Assertion` ヘッダーに Access が署名した JWT が付く。アプリは `https://<チーム名>.cloudflareaccess.com/cdn-cgi/access/certs` の公開鍵で署名を検証し、`aud` がそのアプリの AUD タグと一致することを確かめたうえで、`email` クレームでユーザーを見分ける。`aud` を見ないと、同じチームの別のアプリ向けに発行された JWT も通ってしまう。
 - アプリにログイン画面もユーザーテーブルも作らなくてよい。保護はアプリの手前で効くので、ログインしていない人にはアプリのコードが一切届かない。
-- 無料プランは 50 ユーザーまでで、それを超えるとユーザー数に応じた有料プランになる[^cf-access]。Google Workspace のアカウントでなくても、個人の Google アカウントで使える[^cf-google]。
+- 無料プランは 50 ユーザーが上限で、それを超えるならアカウントごと有料プラン（1 ユーザーあたり月 7 USD）に切り替える[^cf-access]。Google Workspace のアカウントでなくても、個人の Google アカウントで使える[^cf-google]。
 - 「許可した人だけ使うアプリ」のための仕組みで、誰でもサインアップできる一般公開のアプリには向かない。Cloudflare には、Cognito や Auth0 にあたる一般の利用者向けの認証サービスがない。Cloudflare の上で一般公開のアプリに Google ログインを付けるなら、A を Workers と D1 で組むことになる。
 
 ## 3. トレードオフ
@@ -103,27 +104,27 @@ Google ログインを付けるときに決めることは、主に次の三つ�
 - A はライブラリの更新とセッション管理を自分で持つ。Auth.js や Better Auth は破壊的な変更を伴うメジャーバージョンが出るので、放置したアプリほど更新がつらくなる。
 - B〜E はユーザー管理の画面（一覧、無効化、削除）が最初からあり、パスワードの漏えい対策や総当たり対策をサービスが受け持つ。Google ログインだけならパスワードを持たないので、この差はメールアドレスとパスワードのログインを足したときに効いてくる。
 - F は認証の仕組みをアプリに一切持たない。運用はポリシーのメールアドレスを足し引きするだけである。ただし、Access を通らずにアプリに届く経路（Workers の `*.workers.dev` の URL、オリジンサーバーの IP アドレスへの直接アクセス）を閉じておかないと、保護が素通りになる。
-- MFA は、Google ログインだけなら Google アカウント側の 2 段階認証が効くので、どの構成でもアプリ側で用意しなくてよい。Auth0 の無料プランで MFA が使えないことも、Google ログインだけなら問題にならない。
+- MFA は、Google ログインだけなら Google アカウント側の 2 段階認証に任せられる。ただし有効にするかどうかは利用者次第で、アプリからは強制できない。それで足りるなら、Auth0 の無料プランで MFA が使えないことも問題にならない。
 
 ### コスト
 
 認証サービスそのものの月額を、MAU（その月にログインしたユーザー数）ごとに並べる。
-F は MAU ではなくユーザー数で数える。
+F は MAU ではなくユーザー数で数え、有料プランの料金は 1 ユーザーあたり月 7 USD で計算した。
 
-| MAU     | A: 直接 | B: Firebase | C: Cognito Lite | C: Cognito Essentials | D: Auth0         | E: Supabase           | F: Cloudflare Access            |
-| ------- | ------- | ----------- | --------------- | --------------------- | ---------------- | --------------------- | ------------------------------- |
-| 50      | 0       | 0           | 0               | 0                     | 0                | 0                     | 0                               |
-| 1,000   | 0       | 0           | 0               | 0                     | 0                | 0                     | 有料プランが必要（51 人目から） |
-| 10,000  | 0       | 0           | 0               | 0                     | 0                | 0                     | 同上                            |
-| 50,000  | 0       | 0           | 約 220 USD      | 約 600 USD            | 有料プランが必要 | 0（無料プランの上限） | 同上                            |
-| 100,000 | 0       | 約 275 USD  | 約 495 USD      | 約 1,350 USD          | 有料プランが必要 | 25 USD（Pro）         | 同上                            |
+| MAU     | A: 直接 | B: Firebase | C: Cognito Lite | C: Cognito Essentials | D: Auth0                           | E: Supabase           | F: Cloudflare Access      |
+| ------- | ------- | ----------- | --------------- | --------------------- | ---------------------------------- | --------------------- | ------------------------- |
+| 50      | 0       | 0           | 0               | 0                     | 0                                  | 0                     | 0                         |
+| 1,000   | 0       | 0           | 0               | 0                     | 0                                  | 0                     | 約 7,000 USD              |
+| 10,000  | 0       | 0           | 0               | 0                     | 0                                  | 0                     | 約 70,000 USD（向かない） |
+| 50,000  | 0       | 0           | 約 220 USD      | 約 600 USD            | 約 3,500 USD（B2C Essentials）     | 0（無料プランの上限） | 向かない                  |
+| 100,000 | 0       | 約 275 USD  | 約 495 USD      | 約 1,350 USD          | 料金表で確認（3,500 USD より高い） | 25 USD（Pro）         | 向かない                  |
 
 - A は認証サービスの料金がかからないが、ユーザーとセッションを置く DB とアプリのホスティングの料金はかかる（D1 や Supabase の無料枠に収まることが多い）。
 - C は 10,000 MAU を超えた分に課金される。50,000 MAU なら 40,000 MAU 分で、Lite は 40,000 × 0.0055 = 220 USD、Essentials は 40,000 × 0.015 = 600 USD である。
 - B は 50,000 MAU を超えた分に 0.0055 USD がかかり、100,000 MAU で 50,000 × 0.0055 = 275 USD である。
-- D は 25,000 MAU までは無料で、超えると B2C Essentials などの有料プランに移る。料金表は 500 MAU で月 35 USD から段階的に上がり、数万 MAU では B、C、E より高くなる。
+- D は 25,000 MAU までは無料で、超えると B2C Essentials などの有料プランに移る。50,000 MAU で月 3,500 USD と、ほかの構成より一桁高い。25,000 MAU を超えそうなアプリでは、これが一番の判断材料になる。
 - E は 50,000 MAU までは無料プランで済むが、無料プランは 1 週間アクセスがないと止まる。止まってほしくないアプリは、MAU が少なくても月 25 USD の Pro にすることになる。
-- 個人開発の規模（数千 MAU まで）では、F の 51 人目以降を除いて、どれを選んでも認証の料金はほぼかからない。料金で差がつくのは数万 MAU からである。
+- 個人開発の規模（数千 MAU まで）では、F で 50 人を超える場合を除いて、どれを選んでも認証の料金はほぼかからない。料金で差がつくのは数万 MAU からである。
 
 ### ロックイン
 
@@ -131,7 +132,7 @@ F は MAU ではなくユーザー数で数える。
 - Google ログインだけならパスワードのハッシュを持ち出す必要がないので、移行は比較的楽である。Google の `sub`（Google アカウントごとに変わらない ID）とメールアドレスを書き出しておけば、移行先で同じ Google アカウントでログインしたときに元のユーザーに紐付けられる。Cognito はパスワードのハッシュを書き出せないので、パスワードのログインを足したあとに移行するのは難しくなる。
 - 移行に備えるなら、アプリのテーブルには自前のユーザー ID を主キーとして持ち、認証サービスの ID と Google の `sub` は別の列に持っておく。こうしておけば、認証サービスを替えるときに書き換えるのは対応表だけで済む。
 - E はユーザーが自分のプロジェクトの Postgres に入っているので、`pg_dump` でそのまま持ち出せる。ただし RLS のポリシーが `auth.uid()` に依存していると、Supabase の外では書き直しになる。
-- F はユーザーの一覧を持たないので、ロックインは小さい。アプリがメールアドレスでユーザーを見分けていれば、A に移ってもメールアドレスで紐付けられる。
+- F はユーザーの一覧を持たないので、ロックインは小さい。アプリがメールアドレスでユーザーを見分けていれば、A に移ってもメールアドレスで紐付けられる。ただし利用者が Google アカウントのメールアドレスを変えると別人として扱われるので、A に移るときは Google の `sub` を持つようにしておく。
 
 ## 4. 選ぶ基準
 
@@ -166,6 +167,6 @@ AWS なら C、Google Cloud や Firebase なら B、Cloudflare なら A か F �
 
 [^supabase-price]: [Supabase Pricing](https://supabase.com/pricing)。Pro の月 25 USD には Micro インスタンス 1 台分のコンピュートクレジット（月 10 USD）が含まれる。
 
-[^cf-access]: [Cloudflare Access](https://www.cloudflare.com/sase/products/access/)
+[^cf-access]: [Zero Trust Plans | Cloudflare](https://www.cloudflare.com/plans/zero-trust-services/)。有料プランの 7 USD は年払いの場合。
 
 [^cf-google]: [Google · Cloudflare One docs](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/google/)
