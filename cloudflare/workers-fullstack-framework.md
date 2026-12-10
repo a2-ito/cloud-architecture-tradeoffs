@@ -1,12 +1,12 @@
 # Workers でフルスタックのアプリを何で組むか
 
 Cloudflare Workers の上で、画面の描画（SSR）、API、DB（D1）、ストレージ（R2）までを一つのアプリとして作るとき、何で組むかを比べる。
-候補は、Next.js のコードを動かす **vinext** と **OpenNext**、Cloudflare の Vite プラグインで動かす **React Router** と **TanStack Start**、アダプターで動かす **Astro** の五つのフレームワークと、**Void** である。
+候補は、Next.js のコードを動かす **vinext** と **OpenNext**、Cloudflare の Vite プラグインで動かす **React Router** と **TanStack Start**、そして **Void** を単体で使う形と、ほかのフレームワークの上に載せる形の六つである。
 
-この六つは同じ層の道具ではない。
-vinext から Astro までの五つは、ページやデータの取得を何で書くかを決めるフレームワーク（またはその動かし方）である。
-Void は VoidZero が作る SDK と CLI で、D1 や R2 の用意、マイグレーション、認証、デプロイをまとめて受け持つ。Void だけでもファイルベースのルートとページを書けるが、TanStack Start、React Router、Astro などの上に載せて使うこともでき、本ファイルではこちらの使い方を中心に比べる。
-そのため、選ぶことは二つある。どのフレームワークで書くかと、その上に Void を載せるか、Cloudflare の Vite プラグインと Wrangler で自分でつなぐかである。
+Void は VoidZero が作る、Workers 向けのフルスタックのフレームワークで、SDK、CLI、デプロイ基盤からなる。
+D1 や R2 の用意、マイグレーション、認証、デプロイまでを受け持つ。
+ページとルーティングを Void で書く（**Void 単体**）こともでき、TanStack Start などの上に載せて、リソースの用意とデプロイだけを任せる（**Void を載せる**）こともできる[^void-readme]。
+そのため、選ぶことは二つある。ページとルーティングを何で書くかと、リソースの用意とデプロイを Void に任せるか、Cloudflare の Vite プラグインと Wrangler で自分でつなぐかである。
 
 本ファイルは [README](../README.md) の「クラウドごとの構成」の代わりに、六つを並べる。
 
@@ -20,7 +20,7 @@ Workers でフルスタックのアプリを作るときに決めることは、
 
 前提は次のとおりとする。
 
-- 個人開発か小さなチームのアプリで、画面は React（Astro と Void は Vue や Svelte なども可）で書く。
+- 個人開発か小さなチームのアプリで、画面は React（Void は Vue や Svelte なども可）で書く。
 - DB は D1、ファイルは R2 を使う。外の DB（Postgres など）につなぐ場合は Hyperdrive を挟むが、ここでは比べない。
 - Workers の Paid プラン（アカウントあたり月 5 USD から）を使う。Free プランは CPU 時間がリクエストあたり 10 ms（I/O の待ちは含まない）で、重い SSR では足りないことがある[^workers-pricing]。
 - Next.js を Cloudflare で動かす方法そのもの（Cloudflare Containers で `next start` を動かす方法を含む）は、[Next.js を Cloudflare でどう動かすか](nextjs-on-workers.md) で詳しく比べる。本ファイルでは vinext と OpenNext を、ほかのフレームワークと並べるのに要る範囲で扱う。
@@ -61,63 +61,70 @@ Workers でフルスタックのアプリを作るときに決めることは、
 - カスタムのエントリを作れば、Queues、Cron、Durable Objects、Workflows も足せる[^cf-tanstack]。
 - 版は 1.x で、細かいリリースが頻繁に出る。Rsbuild には対応しておらず、Vite で使う[^cf-tanstack]。
 
-### E. Astro
+### E. Void 単体
 
-- コンテンツ中心のフレームワークで、静的なページを基本にし、要るページだけ `@astrojs/cloudflare` アダプターで SSR にする[^cf-astro]。既定ではブラウザに JavaScript を送らず、動かしたい部品だけを動かす。
-- バインディングは `import { env } from "cloudflare:workers"` で使う（Astro 6 と `@astrojs/cloudflare` 13 から）。セッション用の KV は自動で作られる[^cf-astro]。
-- フォームの受け口やログインは、Astro Actions と SSR のページで書ける。ただし管理画面のように画面の大半が動的なアプリでは、React Router や TanStack Start ほど書きやすくはない。
-- 2026 年 1 月から、開発元が Cloudflare の傘下にある。
-
-### F. Void
-
-- VoidZero が作る、Vite のアプリを Workers に出すための SDK と CLI。VoidZero は 2026 年 6 月に Cloudflare に買収された[^voidzero]。版は 1.14.0（2026 年 12 月 9 日）で、ライセンスは MIT である[^void-readme]。
-- 上に載せられるフレームワークは TanStack Start、React Router v7、SvelteKit、Nuxt、Analog、Astro（7 以上）である。React Router は v7 までで、v8 は対応表に載っていない。Next.js は対応表になく、vinext のアプリについては環境変数やキューの使い方の説明が一部にある[^void-frameworks]。
-- ソースからリソースの使い方を推測し、D1、KV、R2、Workers AI、Queues のバインディングをデプロイ時に用意する。Drizzle のスキーマで DB に型を付け、デプロイのときにマイグレーションを適用する。Better Auth による認証、Cron、Queues の受け口、Workflows、機能フラグも SDK から使える[^void-readme][^void-frameworks][^void-releases]。
-- デプロイ先は、VoidZero が運営する Void Cloud、自分の Cloudflare アカウントに入れる Void Platform（チームで共有するデプロイ環境）、自分の Cloudflare アカウントへの直接のデプロイの三つから選べる[^void-releases]。Cloudflare は Void Platform をいずれオープンソースにすると表明している[^voidzero]。
-- 公式の情報に、アルファやベータといった成熟度の表記と、Void Cloud の料金が見当たらない。Node.js は 24.22 以上か 26.12 以上が要る[^void-readme]。
+- VoidZero が作る、Workers 向けのフルスタックのフレームワーク。VoidZero は 2026 年 6 月に Cloudflare に買収された[^voidzero]。版は 1.14.0（2026 年 12 月 9 日）で、ライセンスは MIT である[^void-readme]。
+- ページは `pages/` に置いたファイルがそのままルートになる（`[id]` の動的ルート、`layout.tsx` によるネストしたレイアウトも使える）。画面は React、Vue、Svelte、Solid から選ぶ[^void-pages]。
+- データは、ページの隣に置く `*.server.ts` の `loader` で読み、フォームの送信は `action` で受ける。React Router とほぼ同じ形である。最初のリクエストは SSR で HTML を返し、そのあとはブラウザの中でページを切り替える。ページ単位で SSR を止めたり（`ssr = false`）、ビルド時にプリレンダリングしたりもできる[^void-pages]。
+- API は `routes/` に置き、`GET` や `POST` を export して書く。入力の検証には Zod や Valibot などを使え、ミドルウェアには Hono のものも使える。ブラウザからは `void/client` の `fetch` で呼び、戻り値の型がサーバー側の定義から付く[^void-routing]。
+- 公開ページの HTML は、Void がキャッシュして、決めた間隔で作り直す（`routing.revalidate` やページの `export const revalidate`）。古くなったら古いページを返しつつ裏で作り直し、`revalidate({ paths })` でパスごとに消せる。タグでの無効化は書かれていない。デプロイするとキャッシュは消える[^void-revalidation]。
+- リソースは、ソースから使い方を推測し、D1、KV、R2、Workers AI、Queues のバインディングをデプロイ時に用意する。Drizzle のスキーマで DB に型を付け、デプロイのときにマイグレーションを適用する[^void-readme][^void-frameworks]。
+- SDK からは、Better Auth による認証、Cron、Queues の受け口、Workflows、機能フラグも使える[^void-readme][^void-releases]。DB の型が `loader`、ページの props、API の呼び出しまで一続きでつながる。
+- 開発中は、Vite が Cloudflare の実行環境でアプリを動かす[^void-guide]。
+- デプロイ先は、公式のドキュメントでは、自分の Cloudflare アカウントと、チームで自分の Cloudflare アカウントに入れる Void Platform の二つである[^void-deploy]。リリースノートには、VoidZero が運営する Void Cloud にも出せると書かれている[^void-releases]。Cloudflare は Void Platform をいずれオープンソースにすると表明している[^voidzero]。
+- `target` を `node`、`bun`、`deno` にすれば、Node.js、Bun、Deno 向けにもビルドできる。ルーティング、ページ、SSR、型付きの `fetch` は同じように動くが、DB、KV、ストレージ、認証、AI などの SDK と `void deploy`、Cron、キャッシュの作り直しは使えない[^void-node]。
+- 公式の情報に、アルファやベータといった成熟度の表記と、Void Cloud の料金が見当たらない。版は短い間隔で上がっており、1.12.1 から 1.14.0 までが約 2 週間だった[^void-releases]。ストリーミング SSR と画像の最適化（リサイズや形式の変換。画像の生成とは別）への対応は書かれていない。Node.js は 24.22 以上か 26.12 以上が要る[^void-readme]。
 - Cloudflare は、Vite を自社の CLI の土台にし、`cf dev` を `vite dev` の上位互換にする方針を示している。Void はその試験場という位置づけで、Void で得た知見を Vite と自社の CLI に移すとしている[^voidzero]。
+
+### F. Void を載せる
+
+- ページとルーティングはほかのフレームワークで書き、リソースの用意、マイグレーション、認証、デプロイだけを Void に任せる。Void の SDK の機能は E と同じものを使える[^void-frameworks]。
+- 上に載せられるフレームワークは TanStack Start、React Router v7、SvelteKit、Nuxt、Analog、Astro（7 以上）である。React Router は v7 までで、v8 は対応表に載っていない。Next.js は対応表になく、vinext のアプリについては環境変数やキューの使い方の説明が一部にある[^void-frameworks]。
+- 公式のドキュメントは、Nuxt や TanStack Start などをすでに使っているなら、それぞれの連携のガイドから始めるよう書いている[^void-guide]。E と F のどちらを勧めるかは書いていない。
 
 ## 3. トレードオフ
 
 ### 機能と性能の差
 
-| 観点                   | A: vinext                              | B: OpenNext                       | C: React Router               | D: TanStack Start             | E: Astro                            | F: Void を載せた場合               |
-| ---------------------- | -------------------------------------- | --------------------------------- | ----------------------------- | ----------------------------- | ----------------------------------- | ---------------------------------- |
-| 書くコード             | Next.js                                | Next.js                           | React Router                  | TanStack Start                | Astro（部品は React、Vue なども可） | 選んだフレームワーク + Void SDK    |
-| Workers で動かす仕組み | Vite プラグイン（Next.js の再実装）    | `next build` の出力を変換         | Cloudflare の Vite プラグイン | Cloudflare の Vite プラグイン | アダプター                          | 選んだフレームワークの方法         |
-| 開発中の実行環境       | workerd                                | Node.js（バインディングだけ再現） | workerd                       | workerd                       | workerd                             | 選んだフレームワークと同じ         |
-| Next.js との互換性     | 対応範囲で 99.7%、全体で 96.4%         | 高い（Next.js そのもの）          | 該当しない                    | 該当しない                    | 該当しない                          | 該当しない                         |
-| バインディングの用意   | Wrangler の設定を自分で書く            | Wrangler の設定を自分で書く       | Wrangler の設定を自分で書く   | Wrangler の設定を自分で書く   | Wrangler の設定を自分で書く         | ソースから推測してデプロイ時に用意 |
-| DB のマイグレーション  | 自分で（Wrangler や Drizzle）          | 自分で                            | 自分で                        | 自分で                        | 自分で                              | デプロイ時に適用                   |
-| 認証                   | 自分で（Better Auth など）             | 自分で                            | 自分で                        | 自分で                        | 自分で                              | Better Auth の連携が組み込み       |
-| ISR やキャッシュ       | あり（KV や Workers Cache に差し替え） | あり（R2 + Durable Objects + D1） | 自分で（Cache API など）      | 自分で                        | 自分で                              | 選んだフレームワーク次第           |
-| 成熟度                 | 1.0（ドキュメントにはベータの表記）    | 安定（1.0 は 2025 年 5 月）       | 安定                          | 安定（1.x）                   | 安定                                | 成熟度の表記なし                   |
+| 観点                   | A: vinext                              | B: OpenNext                       | C: React Router               | D: TanStack Start             | E: Void 単体                           | F: Void を載せる                                                         |
+| ---------------------- | -------------------------------------- | --------------------------------- | ----------------------------- | ----------------------------- | -------------------------------------- | ------------------------------------------------------------------------ |
+| 書くコード             | Next.js                                | Next.js                           | React Router                  | TanStack Start                | Void（pages、routes、loader / action） | 選んだフレームワーク + Void SDK                                          |
+| Workers で動かす仕組み | Vite プラグイン（Next.js の再実装）    | `next build` の出力を変換         | Cloudflare の Vite プラグイン | Cloudflare の Vite プラグイン | Void の Vite プラグイン                | 選んだフレームワークの方法                                               |
+| 開発中の実行環境       | workerd                                | Node.js（バインディングだけ再現） | workerd                       | workerd                       | Cloudflare の実行環境（公式の表記）    | 選んだフレームワークと同じ                                               |
+| Next.js との互換性     | 対応範囲で 99.7%、全体で 96.4%         | 高い（Next.js そのもの）          | 該当しない                    | 該当しない                    | 該当しない                             | 該当しない                                                               |
+| バインディングの用意   | Wrangler の設定を自分で書く            | Wrangler の設定を自分で書く       | Wrangler の設定を自分で書く   | Wrangler の設定を自分で書く   | ソースから推測してデプロイ時に用意     | ソースから推測してデプロイ時に用意                                       |
+| DB のマイグレーション  | 自分で（Wrangler や Drizzle）          | 自分で                            | 自分で                        | 自分で                        | デプロイ時に適用                       | デプロイ時に適用                                                         |
+| 認証                   | 自分で（Better Auth など）             | 自分で                            | 自分で                        | 自分で                        | Better Auth の連携が組み込み           | Better Auth の連携が組み込み                                             |
+| ISR やキャッシュ       | あり（KV や Workers Cache に差し替え） | あり（R2 + Durable Objects + D1） | 自分で（Cache API など）      | 自分で                        | あり（間隔で作り直し、パスで無効化）   | 公開ページの HTML は Void がキャッシュ。データは選んだフレームワーク次第 |
+| 成熟度                 | 1.0（ドキュメントにはベータの表記）    | 安定（1.0 は 2025 年 5 月）       | 安定                          | 安定（1.x）                   | 成熟度の表記なし                       | 成熟度の表記なし                                                         |
 
-- ブラウザに送る JavaScript が最も少ないのは、既定で JavaScript を送らない E である。A、C、D は React のアプリとして動くぶん多くなるが、A は Cloudflare の計測で Next.js の半分以下になっている。
-- ビルドが遅いのは、Next.js のビルドの上に変換が載る B である。ほかの四つは Vite でビルドする。
+- ブラウザに送る JavaScript は、A、C、D と、React で書いた E は、React のアプリとして動くぶんの量になる。A は Cloudflare の計測で Next.js の半分以下になっている。
+- ビルドが遅いのは、Next.js のビルドの上に変換が載る B である。ほかは Vite でビルドする。
 - 開発中のサーバーが本番と同じ workerd で動かないのは B だけである。B では、Node.js では動くが Workers では動かないコードに、デプロイして初めて気づくことがある。
-- バインディング、マイグレーション、認証を自分で組まなくてよいのは F を載せた場合だけである。A〜E では、Wrangler の設定ファイルにバインディングを書き、`wrangler d1 migrations apply` などを CI に組み込み、認証のライブラリを入れるところまで自分で行う。
-- Next.js の ISR のような「時間が経ったらページを作り直す」仕組みが組み込みなのは A と B である。C〜E は、Workers の Cache API や `Cache-Control` ヘッダーで自分で組む。
+- バインディング、マイグレーション、認証を自分で組まなくてよいのは、Void を使う E と F だけである。A〜D では、Wrangler の設定ファイルにバインディングを書き、`wrangler d1 migrations apply` などを CI に組み込み、認証のライブラリを入れるところまで自分で行う。
+- Next.js の ISR のような「時間が経ったらページを作り直す」仕組みが組み込みなのは A と B と、Void を使う E と F（公開ページの HTML）である。C と D は、Workers の Cache API や `Cache-Control` ヘッダーで自分で組む。
 
 ### 運用負荷
 
 - B は ISR を使うと R2、Durable Objects、D1 の三つのリソースを抱える。Next.js 本体の更新に OpenNext が追いつくまで待つこともある。
 - A は Next.js の新しい機能に追いつくまでに時間がかかる。Next.js のマイナーバージョンが上がったら、互換性ダッシュボードで差を確かめてから上げる運用になる。
 - C と D は Cloudflare の公式のプラグインの上で素直に動くので、Workers との間で困ることが少ない。その代わり、リソースの用意、マイグレーション、認証は自分で持つ。
-- F は用意やデプロイの手間を減らすが、成熟度の表記がなく、短い間隔で版が上がっている。上に載せるフレームワークの新しいメジャーバージョン（React Router v8 など）への対応を待つこともある。
+- E は道具が一つで済み、フレームワークと Void の組み合わせの相性を気にしなくてよい。ただし成熟度の表記がなく、短い間隔で版が上がっている。困ったときに見つかる情報も、React Router などより少ない。
+- F は E と同じく用意やデプロイの手間を減らすが、上に載せるフレームワークの新しいメジャーバージョン（React Router v8 など）への Void の対応を待つことがある。
 
 ### コスト
 
 - フレームワークと Void の SDK、CLI はどれも無料のオープンソースで、かかるのは Workers と使ったリソースの料金である。Workers の Paid プランは月 5 USD で、1,000 万リクエストと 3,000 万 CPU ミリ秒を含み、静的アセットへのリクエストは無料である[^workers-pricing]。
 - 差がつくのはリソースの数である。B の ISR は R2、Durable Objects、D1 を使い、それぞれの料金がかかる（小さなアプリなら無料枠や Paid プランの込みの分に収まることが多い）。
-- F で Void Cloud を使う場合の料金は、公式の情報に見当たらなかった。自分の Cloudflare アカウントに直接デプロイすれば、Workers とリソースの料金だけで済む。
+- E と F で Void Cloud を使う場合の料金は、公式の情報に見当たらなかった。自分の Cloudflare アカウントに直接デプロイすれば、Workers とリソースの料金だけで済む。
 
 ### ロックイン
 
 - A と B は Next.js のコードなので、Vercel や自前のサーバーに移すときにアプリのコードを書き直さなくてよい。Cloudflare に固有なのは、キャッシュの保存先とバインディングの呼び方だけである。ただし A は Next.js の再実装なので、Next.js 本体との動きの差は残る。
-- C、D、E は、バインディングを使う部分（`context.cloudflare.env` や `cloudflare:workers`）が Workers に固有である。D1 や R2 の呼び出しを一つのモジュールに閉じ込めておけば、Node.js のサーバーに移すときに書き換えるのはそこだけで済む。
-- F は Void SDK の API（DB、ストレージ、認証、キュー）にアプリのコードが依存する。DB は Drizzle のスキーマなので持ち出しやすいが、Void SDK を外すときは、バインディングの用意とデプロイの仕組みを自分で作り直すことになる。
-- 開発元は、A、E、F と Vite がどれも Cloudflare に寄っている。B は OpenNext のコミュニティ（Cloudflare も参加）、C は Shopify の Remix チーム、D は TanStack のコミュニティである。
+- C と D は、バインディングを使う部分（`context.cloudflare.env` や `cloudflare:workers`）が Workers に固有である。D1 や R2 の呼び出しを一つのモジュールに閉じ込めておけば、Node.js のサーバーに移すときに書き換えるのはそこだけで済む。
+- E は六つの中でロックインが最も強い。ルーティング、ページ、データの読み書きまで Void の書き方になる。ページとルートは Node.js などにも出せるが、SDK（DB、ストレージ、認証）に頼る部分は Cloudflare から出られない。Void そのものから出るときは、アプリのほぼ全体を書き直すことになる。DB は Drizzle のスキーマなので持ち出しやすく、画面のコンポーネント（React など）もそのまま使える。
+- F は Void SDK の API（DB、ストレージ、認証、キュー）にアプリのコードが依存する。Void を外すときは、ページとルーティングはそのままで、バインディングの用意とデプロイの仕組みを自分で作り直せばよい。
+- 開発元は、A（vinext）が Cloudflare で、E と F の Void と土台の Vite は Cloudflare に買収された VoidZero である。B は OpenNext のコミュニティ（Cloudflare も参加）、C は Shopify の Remix チーム、D は TanStack のコミュニティである。
 
 ## 4. 選ぶ基準
 
@@ -132,8 +139,9 @@ Workers でフルスタックのアプリを作るときに決めることは、
 ### 新しく作る（Next.js にこだわらない）
 
 - 画面が中心の Web アプリ（管理画面、SaaS など）で、Workers の機能（Durable Objects、Queues、Workflows）も同じ Worker で使いたい → **C（React Router）** か **D（TanStack Start）**。ルートや検索パラメーターまで型を付けたいなら D、実績と情報の多さを取るなら C である。
-- コンテンツが中心で、一部にフォームやログインがある → **E（Astro）**。
-- D1、R2、認証、マイグレーション、デプロイを自分でつなぐ手間を減らしたい → D、E、または React Router v7 の上に **F（Void）** を載せる。ただし成熟度の表記がないので、止まると困るアプリでは、Wrangler で自分でつなぐ形にしておくほうが安全である。
+- 個人のアプリや試作で、Cloudflare から出ないと割り切れ、配線の手間を最小にしたい → **E（Void 単体）**。道具が一つで済み、DB から画面まで型がつながる。
+- D1、R2、認証、マイグレーション、デプロイの手間は減らしたいが、ページとルーティングは移しやすいフレームワークで書いておきたい → D か React Router v7 の上に **F（Void を載せる）**。
+- E と F は成熟度の表記がないので、止まると困るアプリでは、C か D を Wrangler で自分でつなぐ形にしておくほうが安全である。
 
 迷ったら、新しいアプリは C（React Router）を Cloudflare の Vite プラグインで動かす形が無難である。
 開発中も本番と同じ Workers の実行環境で動き、Workers の機能を同じ Worker で使え、Cloudflare 以外の開発元のフレームワークなので偏りも小さい。
@@ -159,11 +167,21 @@ Workers でフルスタックのアプリを作るときに決めることは、
 
 [^cf-tanstack]: [TanStack Start · Cloudflare Workers docs](https://developers.cloudflare.com/workers/framework-guides/web-apps/tanstack-start/)
 
-[^cf-astro]: [Astro · Cloudflare Workers docs](https://developers.cloudflare.com/workers/framework-guides/web-apps/astro/)
-
 [^voidzero]: [VoidZero is joining Cloudflare](https://blog.cloudflare.com/voidzero-joins-cloudflare)、[VoidZero is Joining Cloudflare](https://voidzero.dev/posts/voidzero-cloudflare)
 
 [^void-readme]: [voidzero-dev/void](https://github.com/voidzero-dev/void)
+
+[^void-guide]: [Introduction · Void](https://void.cloud/guide/)
+
+[^void-pages]: [Pages routing · Void](https://void.cloud/guide/pages-routing/overview)
+
+[^void-routing]: [Server routing · Void](https://void.cloud/guide/server-routing)、[Quickstart · Void](https://void.cloud/guide/quickstart)
+
+[^void-revalidation]: [Revalidation · Void](https://void.cloud/guide/edge/revalidation)、[Prerendering · Void](https://void.cloud/guide/edge/prerendering)。`/api` 配下はキャッシュしない。フレームワークの上に載せた場合も、公開ページの HTML のレスポンスは Void がキャッシュする。
+
+[^void-deploy]: [Deployment · Void](https://void.cloud/guide/deployment)
+
+[^void-node]: [Node.js, Bun, and Deno · Void](https://void.cloud/integrations/nodejs-bun-deno)
 
 [^void-frameworks]: [Frameworks overview · Void](https://void.cloud/integrations/frameworks/overview)
 

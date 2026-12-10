@@ -2,7 +2,7 @@
 
 Next.js のアプリを、サーバー側の処理（SSR、Route Handlers、Server Actions）ごと Cloudflare で動かす方法を比べる。
 対象は **vinext**、**OpenNext**、**Cloudflare Containers** の 3 つとする。
-Next.js にこだわらず、React Router、TanStack Start、Astro、Void も含めて Workers でフルスタックのアプリを何で組むかは、[Workers でフルスタックのアプリを何で組むか](workers-fullstack-framework.md) で比べる。
+Next.js にこだわらず、React Router、TanStack Start、Void も含めて Workers でフルスタックのアプリを何で組むかは、[Workers でフルスタックのアプリを何で組むか](workers-fullstack-framework.md) で比べる。
 
 ## 1. 解きたい課題と前提
 
