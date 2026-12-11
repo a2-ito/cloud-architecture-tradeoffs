@@ -24,6 +24,7 @@
 - ログイン方法は、メールアドレスとパスワード、Google などのソーシャルログイン、法人顧客の IdP との SAML / OIDC 連携とする。
 - アプリの API は、基盤が発行した JWT（アクセストークン）を検証して利用者を見分ける。
 - OSS は Kubernetes か、コンテナを動かせるマネージドサービス（ECS、Cloud Run など）で動かし、DB はマネージドの PostgreSQL を使う。
+- マネージドのサービスは新規に契約し、ユーザープールなども新しく作るものとする。
 - 料金は 2026 年 12 月時点の公開価格（USD）で、為替と税は考えない。
 
 ## 2. 構成
@@ -35,7 +36,7 @@
 ![Auth0 の構成図](images/auth-platform-a.drawio.svg)
 
 - Okta が提供する認証サービスである。テナントを作り、ログイン画面は Universal Login（Auth0 がホストする画面）を使う。
-- テナントを作るときにデータの置き場所のリージョンを選べ、日本（`*.jp.auth0.com`）も選べる[^auth0-region]。
+- テナントを作るときにデータの置き場所のリージョンを選べ、日本（`*.jp.auth0.com`）も選択肢にある。ただし日本を選べるプランは確認できなかった[^auth0-region]。
 - ログイン時に Actions（JavaScript の関数）を実行して、トークンに独自の値を足したり、条件によってログインを拒んだりできる。
 - B2B 向けに **Organizations** があり、顧客企業ごとに Enterprise 接続（SAML / OIDC / Entra ID などの顧客の IdP との連携）、ブランディング、メンバーの招待を分けられる。
 - 料金は B2C と B2B で別の料金表になっている。無料プランは 25,000 MAU まで使えるが、Enterprise 接続は 1 個、Organizations は 5 個まで、ログの保持は 1 日、SLA はない[^auth0-price]。
@@ -94,27 +95,28 @@
 - ドイツの Ory 社が開発する Go 製の OSS 群で、ライセンスは Apache 2.0 である。役割ごとに分かれており、ユーザーとログインの流れは **Kratos**、OAuth 2.0 / OIDC のトークン発行は **Hydra** が受け持つ。権限の判定は Keto、SAML と SCIM は Polis が受け持つ[^ory-products]。2026 年 12 月時点の最新は Kratos と Hydra ともに v26.2.0 である。
 - DB は PostgreSQL、MySQL、CockroachDB から選ぶ。
 - Kratos は画面を持たない（ヘッドレス）。ログイン画面は自分で作り、Kratos の API を呼ぶ。React 用の部品 `@ory/elements-react` を使うと手間が減る[^ory-elements]。
+- SAML と SCIM を受け持つ Polis は、OSS 版で使える範囲について公式の記述が食い違っており、確認できなかった。法人顧客の SSO が要るなら、採用前に確かめる。
 - 自分で作るぶん画面の自由度は一番高いが、OAuth 2.0 / OIDC の IdP として他のアプリにトークンを発行するには、Hydra を組み合わせ、ログインと同意の画面をつなぐ部分も自分で作る。
 - パスワードのハッシュの持ち込みは六つの中で一番幅広く、bcrypt、argon2、scrypt、pbkdf2、Firebase 独自の scrypt などに対応する[^ory-import]。
-- **B2B の Organizations とマルチテナンシーは OSS 版になく、有償の Ory Enterprise License（OEL）でしか使えない**。Kratos の Webhook のうち、ログイン失敗時に呼ぶものなども OEL と Ory Network 限定である[^ory-oel]。
+- **B2B の Organizations とマルチテナンシーは OSS 版になく、有償の Ory Enterprise License（OEL）でしか使えない**。Ory Network でも、価格ページではマルチテナントの本番環境は Enterprise プラン限定になっている。Kratos の Webhook のうち、ログイン失敗時に呼ぶものなども OEL と Ory Network 限定である[^ory-oel]。
 - 公式のマネージド版 **Ory Network** があり、本番で使える Production プランは年 770 USD に加え、aDAU（日ごとのアクティブユーザー数の月平均）1 人あたり月 0.14 USD がかかる[^ory-price]。
 
 ## 3. トレードオフ
 
 ### 機能の差
 
-| 観点                        | A: Auth0                                      | B: Identity Platform                     | C: Cognito                                         | D: Keycloak                        | E: ZITADEL                                 | F: Ory                                               |
-| --------------------------- | --------------------------------------------- | ---------------------------------------- | -------------------------------------------------- | ---------------------------------- | ------------------------------------------ | ---------------------------------------------------- |
-| ログイン画面                | ホストされた画面（Universal Login）           | 自作（SDK / FirebaseUI）                 | ホストされた画面（Essentials 以上で日本語も可）    | ホストされた画面（テーマで変える） | ホストされた画面（Next.js を fork できる） | 自作（OSS）／Ory Network は用意された画面あり        |
-| 法人顧客ごとの分離          | Organizations（B2B プランで数は無制限）       | テナント                                 | 専用の仕組みなし（ユーザープールを分けるなど）     | realm と Organizations             | Organizations                              | OEL か Ory Network の Enterprise のみ                |
-| 顧客の IdP との SAML / OIDC | B2B Essentials で 3 個、追加は 1 個月 100 USD | 50 MAU を超えると 1 MAU 0.015 USD        | 50 MAU を超えると 1 MAU 0.015 USD                  | 追加料金なし                       | 追加料金なし                               | Polis で対応（OSS で使える範囲は要確認）             |
-| パスキー                    | 対応                                          | 公式ドキュメントで確認できない           | Essentials 以上                                    | 対応                               | 対応                                       | 対応（パスワードレスとして）                         |
-| SCIM                        | Enterprise 接続で受け付け（プランは要確認）   | なし                                     | なし                                               | 26.8 で正式対応                    | 対応                                       | Polis で対応                                         |
-| 独自の処理を足す方法        | Actions（JavaScript）                         | ブロッキング関数（HTTP、7 秒以内）       | Lambda トリガー                                    | SPI（Java の JAR）                 | Actions v2（HTTP）                         | Webhook（一部は OEL 限定）                           |
-| ハッシュの持ち込み          | bcrypt、argon2、scrypt、pbkdf2 など           | bcrypt、scrypt、pbkdf2、HMAC 系など      | できない（移行 Lambda で初回ログイン時に取り込む） | 公式の手順なし（SPI を自作）       | bcrypt、scrypt、pbkdf2、argon2 など        | bcrypt、argon2、scrypt、pbkdf2、Firebase scrypt など |
-| ハッシュの持ち出し          | サポートに依頼（有料プラン）                  | `firebase auth:export` で可              | できない                                           | 自分の DB にある                   | 自分の DB にある                           | 自分の DB にある                                     |
-| データの置き場所            | 日本リージョンを選べる                        | リージョンを選べるとの記載は見当たらない | 東京リージョン                                     | 自由                               | 自由（Cloud はリージョンを選ぶ）           | 自由                                                 |
-| SLA                         | Enterprise プランのみ 99.99%                  | 99.95%                                   | 99.9%（Plus は 99.99%）                            | なし（自分で持つ）                 | Cloud の Pro は SLA が月 999 USD の追加    | Ory Network の有料プランで要確認                     |
+| 観点                        | A: Auth0                                      | B: Identity Platform                     | C: Cognito                                                             | D: Keycloak                        | E: ZITADEL                                 | F: Ory                                               |
+| --------------------------- | --------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------ | ---------------------------------------------------- |
+| ログイン画面                | ホストされた画面（Universal Login）           | 自作（SDK / FirebaseUI）                 | ホストされた画面（Lite は旧型の画面のみ。Essentials 以上で日本語も可） | ホストされた画面（テーマで変える） | ホストされた画面（Next.js を fork できる） | 自作（OSS）／Ory Network は用意された画面あり        |
+| 法人顧客ごとの分離          | Organizations（B2B プランで数は無制限）       | テナント                                 | 専用の仕組みなし（ユーザープールを分けるなど）                         | realm と Organizations             | Organizations                              | OEL か Ory Network の Enterprise のみ                |
+| 顧客の IdP との SAML / OIDC | B2B Essentials で 3 個、追加は 1 個月 100 USD | 50 MAU を超えると 1 MAU 0.015 USD        | 50 MAU を超えると 1 MAU 0.015 USD                                      | 追加料金なし                       | 追加料金なし                               | Polis で対応（OSS で使える範囲は要確認）             |
+| パスキー                    | 対応                                          | 公式ドキュメントで確認できない           | Essentials 以上                                                        | 対応                               | 対応                                       | 対応（パスワードレスとして）                         |
+| SCIM                        | Enterprise 接続で受け付け（プランは要確認）   | なし                                     | なし                                                                   | 26.8 で正式対応                    | 対応                                       | Polis で対応                                         |
+| 独自の処理を足す方法        | Actions（JavaScript）                         | ブロッキング関数（HTTP、7 秒以内）       | Lambda トリガー                                                        | SPI（Java の JAR）                 | Actions v2（HTTP）                         | Webhook（一部は OEL 限定）                           |
+| ハッシュの持ち込み          | bcrypt、argon2、scrypt、pbkdf2 など           | bcrypt、scrypt、pbkdf2、HMAC 系など      | できない（移行 Lambda で初回ログイン時に取り込む）                     | 公式の手順なし（SPI を自作）       | bcrypt、scrypt、pbkdf2、argon2 など        | bcrypt、argon2、scrypt、pbkdf2、Firebase scrypt など |
+| ハッシュの持ち出し          | サポートに依頼（有料プラン）                  | `firebase auth:export` で可              | できない                                                               | 自分の DB にある                   | 自分の DB にある                           | 自分の DB にある                                     |
+| データの置き場所            | 日本リージョンあり（プランは要確認）          | リージョンを選べるとの記載は見当たらない | 東京リージョン                                                         | 自由                               | 自由（Cloud はリージョンを選ぶ）           | 自由                                                 |
+| SLA                         | Enterprise プランのみ 99.99%                  | 99.95%                                   | 99.9%（Plus は 99.99%）                                                | なし（自分で持つ）                 | Cloud の Pro は SLA が月 999 USD の追加    | Ory Network の有料プランで要確認                     |
 
 ### 運用負荷
 
@@ -122,7 +124,7 @@
 - B は画面を持たないので、ログイン、サインアップ、パスワードの再設定、MFA の登録の画面を全部自分で作る。A と C より初期の実装量が多い。
 - D〜F は、認証基盤のサーバーと DB を自分で動かす。認証が止まると全部のサービスにログインできなくなるので、冗長化、バックアップ、監視、脆弱性が出たときの即日のアップデートを自分で受け持つ。少なくとも 2 台以上で動かし、DB はマネージドの PostgreSQL に任せるのが現実的である。
 - D は機能が一番多いぶん、設定項目も多い。マイナーバージョンが 3 か月ごとに出て、上げるたびにアップグレードガイドの破壊的変更を確かめる作業が要る。SPI で足した Java のコードも、Keycloak の版に合わせて直し続ける。
-- E は Go のシングルバイナリと PostgreSQL だけで動くので、D より動かすものが少ない。ただし AGPL なので、ZITADEL のコードを改変して外部に提供する場合はソースの公開義務がかかりうる。そのまま使うだけなら問題になりにくいが、法務に確認しておく。
+- E は ZITADEL 本体（Go）とログイン画面（Next.js）の 2 つのコンテナと PostgreSQL で動く。キャッシュのクラスタを組む必要がなく、Java の拡張を抱えないぶん D より身軽だが、動かすコンテナの数は D と大差ない。ただし AGPL なので、ZITADEL のコードを改変して外部に提供する場合はソースの公開義務がかかりうる。そのまま使うだけなら問題になりにくいが、法務に確認しておく。
 - F は Kratos、Hydra、自作のログイン画面と、動かすものが一番多い。部品ごとに置き換えられる自由さと引き換えに、組み合わせる設計と運用を自分で持つ。
 
 ### コスト
@@ -140,8 +142,8 @@ SAML / OIDC で入る法人顧客の利用者、SMS の送信、M2M のトーク
 - A は MAU が増えると一番高くなる。B2C Essentials は 1,000 MAU で月 70 USD、10,000 MAU で月 700 USD と、MAU にほぼ比例する。B2B Essentials はさらに高く、1,000 MAU で月 300 USD、10,000 MAU で月 2,100 USD である[^auth0-price]。無料プランは 25,000 MAU まで 0 だが、MFA の一部の要素や SLA がない。
 - B は 50,000 MAU まで無料で、超えた分に 1 MAU 0.0055 USD がかかる。100,000 MAU で 50,000 × 0.0055 = 275 USD である[^gip-price]。
 - C は 10,000 MAU を超えた分に、Lite は 0.0055 USD、Essentials は 0.015 USD がかかる。Plus には無料枠がなく、全 MAU に 0.02 USD がかかる[^cognito-price]。
-- B と C は、顧客の IdP との SAML / OIDC で入る利用者に 50 MAU を超えると 1 MAU 0.015 USD がかかる。法人顧客の社員が 1 万人ログインすれば、それだけで月約 150 USD である。
-- D〜F は利用者数に比例する料金がない。かかるのはコンテナと PostgreSQL のインフラ代と、運用する人の時間である。冗長化した最小構成でも、マネージドの PostgreSQL を含めると月数百 USD はかかり、人件費を入れると数万 MAU まではマネージドの方が安いことが多い。
+- B と C は、顧客の IdP との SAML / OIDC で入る利用者に 50 MAU を超えると 1 MAU 0.015 USD がかかる。無料の 50 MAU は、B はプロジェクトごと、C は AWS アカウント（または Organizations の組織）ごとに数える。法人顧客の社員が 1 万人ログインすれば、それだけで月約 150 USD である。
+- D〜F は利用者数に比例する料金がない。かかるのはコンテナと PostgreSQL のインフラ代と、運用する人の時間である。冗長化した最小構成でも、マネージドの PostgreSQL を含めると月数百 USD はかかり、運用する人の人件費まで入れると、数万 MAU の規模ではマネージドの方が安く済むことが多い（B と C の Lite は 10,000〜50,000 MAU まで無料）。
 - E と F のマネージド版は DAU で数えるので、MAU の表とは単純に比べられない。毎日ログインする業務アプリと、月に 1 回しか来ない B2C のサービスとでは、同じ MAU でも料金が大きく変わる。
 
 ### ロックイン
@@ -160,7 +162,7 @@ SAML / OIDC で入る法人顧客の利用者、SMS の送信、M2M のトーク
 ### 運用を持ちたくない（マネージド）
 
 - バックエンドが AWS にあり、API Gateway や ALB で JWT を検証したい → **C（Cognito）**。パスキーや日本語のログイン画面が要るなら Essentials にする。ただしハッシュを持ち出せないので、出るときの手間は覚悟しておく。
-- 利用者が多い B2C で、料金を抑えたい、画面は自分で作る → **B（Identity Platform）**。50,000 MAU まで無料で、超えても単価が一番安い。
+- 利用者が多い B2C で、料金を抑えたい、画面は自分で作る → **B（Identity Platform）**。50,000 MAU まで無料で、無料枠が一番大きい。
 - B2B で、顧客企業ごとの SSO、招待、組織ごとの設定を早く揃えたい → **A（Auth0）**。機能と画面の完成度は一番高い。ただし MAU が増えると料金が一番高くなるので、数万 MAU を超える B2C には向かない。
 
 ### 運用を持てる（セルフホスト）
@@ -174,7 +176,7 @@ SAML / OIDC で入る法人顧客の利用者、SMS の送信、M2M のトーク
 
 [^auth0-region]: [Create Tenants - Auth0 Docs](https://auth0.com/docs/get-started/auth0-overview/create-tenants)、[Auth0 FAQ](https://auth0.com/faq)。日本リージョンを使えるプランは確認できなかった。
 
-[^auth0-price]: [Auth0 Pricing](https://auth0.com/pricing)。B2B は 30,000 MAU 以上が問い合わせ。Enterprise 接続は B2C の Essentials / Professional では使えず、B2B Professional は 5 個。
+[^auth0-price]: [Auth0 Pricing](https://auth0.com/pricing)。B2B は 30,000 MAU 以上が問い合わせ。無料プランのログ保持 1 日、Organizations の上限（無料 5 個、B2C 10 個、B2B は無制限）、MFA の要素の制限もこのページによる。Enterprise 接続は B2C の Essentials / Professional では使えず、B2B Professional は 5 個。
 
 [^auth0-import]: [Bulk User Imports](https://auth0.com/docs/manage-users/user-migration/bulk-user-imports)、[Bulk User Import Database Schema and Examples](https://auth0.com/docs/manage-users/user-migration/bulk-user-import-database-schema-and-examples)。`password_hash` に直接入れられるのは bcrypt だけで、ほかは `custom_password_hash` で指定する。
 
@@ -200,7 +202,7 @@ SAML / OIDC で入る法人顧客の利用者、SMS の送信、M2M のトーク
 
 [^cognito-migration]: [Importing users with a user migration Lambda trigger](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-import-using-lambda.html)。移行中はアプリクライアントで `USER_PASSWORD_AUTH` を有効にする必要があり、イベントをそのままログに出すとパスワードが CloudWatch Logs に残る。
 
-[^cognito-price]: [Amazon Cognito Pricing](https://aws.amazon.com/cognito/pricing/)。US East の単価。Lite の 0.0055 USD は 100,000 MAU までで、その先は 0.0046 USD。M2M のトークン発行は 1 回 0.00225 USD。
+[^cognito-price]: [Amazon Cognito Pricing](https://aws.amazon.com/cognito/pricing/)。US East の単価。Lite の 0.0055 USD は 100,000 MAU までで、その先は 0.0046 USD。M2M のトークン発行は 1 回 0.00225 USD。2024 年 11 月 22 日より前に作った Lite のユーザープールには 50,000 MAU の無料枠が残る。
 
 [^keycloak-release]: [Keycloak 26.8.2](https://github.com/keycloak/keycloak/releases/tag/26.8.2)、[Release notes](https://www.keycloak.org/docs/26.8.0/release_notes/)、[Downloads](https://www.keycloak.org/downloads)
 
@@ -226,7 +228,7 @@ SAML / OIDC で入る法人顧客の利用者、SMS の送信、M2M のトーク
 
 [^zitadel-hash]: [Secrets - ZITADEL Docs](https://zitadel.com/docs/concepts/architecture/secrets)、[Migrate users](https://zitadel.com/docs/guides/migrate/users)。ZITADEL Cloud では argon2 を使えない。
 
-[^zitadel-price]: [ZITADEL Pricing](https://zitadel.com/pricing)。Free プランは 100 DAU まで。Pro の 25,000 DAU を超えた分の単価は掲載されていない。
+[^zitadel-price]: [ZITADEL Pricing](https://zitadel.com/pricing)。Free プランは 100 DAU まで。Pro の 25,000 DAU を超えた分の単価は掲載されていない。SLA はサポートと合わせたアドオンで月 999 USD。
 
 [^ory-products]: [Ory products overview](https://www.ory.com/docs/products/products-overview)、[Kratos v26.2.0](https://github.com/ory/kratos/releases/tag/v26.2.0)、[Hydra v26.2.0](https://github.com/ory/hydra/releases/tag/v26.2.0)
 
@@ -236,4 +238,4 @@ SAML / OIDC で入る法人顧客の利用者、SMS の送信、M2M のトーク
 
 [^ory-oel]: [Ory Enterprise License](https://www.ory.com/docs/self-hosted/oel)、[Configure hooks](https://www.ory.com/docs/kratos/hooks/configure-hooks)
 
-[^ory-price]: [Ory Pricing](https://www.ory.com/pricing)。無料の Developer プランは本番環境を作れない。Growth プランは年 9,350 USD で aDAU 0.12 USD。
+[^ory-price]: [Ory Pricing](https://www.ory.com/pricing)。無料の Developer プランは本番環境を作れない。Production プランは年 770 USD で aDAU 0.14 USD（月 21 USD 分のクレジットを含む）。Growth プランは年 9,350 USD で aDAU 0.12 USD。
