@@ -1,13 +1,14 @@
 # AWS 上のアプリケーションから Slack に通知を送る仕組み
 
 AWS 上で動くアプリケーションから、Slack のチャンネルにメッセージを送る仕組みを比べる。
-主に扱うのは **SNS + Amazon Q Developer in chat applications（旧 AWS Chatbot）** で、比較の対象として、自分で作った Slack app から送る **Incoming Webhook** と **Bot トークン + `chat.postMessage`** を並べる。
+主に扱うのは **SNS + Amazon Q Developer in chat applications（旧 AWS Chatbot）** で、比較の対象として、自分で作った Slack app から送る **Incoming Webhook** と **Bot トークン + `chat.postMessage`**、Slack app を作らずに Slack の画面で組む **ワークフロービルダーの Webhook トリガー** を並べる。
+あわせて、AWS の外の CI である **GitHub Actions** から同じチャンネルに送る方法も扱う。
 
 AWS Chatbot は 2025 年 2 月に Amazon Q Developer in chat applications に名前が変わった[^rename]。
 API、SDK のエンドポイント、IAM のアクション名、CloudFormation のリソース名は `chatbot` のまま変わっていない。
 本ファイルでは、以下「Q Developer」と略す。
 
-本ファイルは [README](../README.md) の「クラウドごとの構成」の代わりに、AWS 内の三つの構成を並べる。
+本ファイルは [README](../README.md) の「クラウドごとの構成」の代わりに、AWS から送る四つの構成（A〜D）と、GitHub Actions から送る構成（E）を並べる。
 
 ## 1. 解きたい課題と前提
 
@@ -19,10 +20,10 @@ CloudWatch アラームのような AWS サービスの通知だけなら A の�
 
 - 送り手は Lambda、ECS のタスク、EC2 などで動くアプリケーションで、VPC の中にあることもある。
 - 通知は AWS から Slack への一方向とする。Slack のボタンやスラッシュコマンドから AWS 側を操作する双方向の仕組みは主題にしないが、構成の違いとして触れる。
-- Slack app を作らずに URL へ POST できる、Slack のワークフロービルダーの Webhook トリガーは扱わない。
-- 通知の量は、一つのチャンネルにつき平均で毎秒 1 件を超えない程度とする。Slack は、どの方法で投稿しても、一つのチャンネルにつき毎秒 1 件程度を上限にしている（短いバーストは許される）[^slack-rate]。
+- デプロイの結果のように、AWS の外の CI（GitHub Actions）で起きた出来事も同じチャンネルに流したいことがある。これは E で扱う。
+- 通知の量は、一つのチャンネルにつき平均で毎秒 1 件を超えない程度とする。Slack は、どの方法で投稿しても、一つのチャンネルにつき毎秒 1 件程度を上限にしている（短いバーストは許される）[^slack-rate]。D のワークフロービルダーの Webhook トリガーには、これより厳しい上限がある（D の節を参照）。
 - AWS Organizations で利用できるリージョンを SCP で制限している場合、A の Q Developer は全リージョンへのアクセスを前提にしているので、例外を入れる必要がある[^getting-started]。
-- どの構成でも、Slack ワークスペースへの Slack app のインストールが要る。A では Q Developer の Slack app、B と C では自分で作った Slack app である。ワークスペースの設定によっては、インストールに Slack の管理者の承認が要る。
+- D 以外の構成では、Slack ワークスペースへの Slack app のインストールが要る。A では Q Developer の Slack app、B と C では自分で作った Slack app、E の GitHub app for Slack では GitHub の Slack app である。ワークスペースの設定によっては、インストールに Slack の管理者の承認が要る。D は Slack app を作らない代わりに、Slack の有料プランが要る。
 
 ## 2. 構成
 
@@ -109,23 +110,98 @@ EventBridge の API destinations を使うと、EventBridge のイベントを�
 
 B と同じく、SNS や SQS の後ろに VPC に接続しない投稿用の Lambda を置けば、トークンを読む権限をその Lambda だけに持たせられ、送り手の VPC に NAT ゲートウェイも要らなくなる。
 
+### D. ワークフロービルダーの Webhook トリガー
+
+![ワークフロービルダーの Webhook トリガーの構成図](images/slack-notification-d.drawio.svg)
+
+- Slack のワークフロービルダーで、Webhook から始まるワークフローを作る。受け取る変数（キーとデータ型）を決めると、`https://hooks.slack.com/triggers/...` の URL が発行される[^wf-webhook]。
+- Slack app を作る必要はない。その代わり、Webhook から始まるワークフローは Slack の有料プランでしか使えない[^wf-webhook]。
+- 変数のデータ型は、テキスト、ユーザー ID、ユーザーのメールアドレス、チャンネル ID の四つで、一つのワークフローに 20 個まで定義できる。入れ子の JSON は受け取れないので、平らなキーと値で送る。ワークフローが使う変数がリクエストに含まれていないと、ワークフローは失敗する[^wf-webhook]。
+- アプリケーションが送るのは値だけである。文面は、ワークフローの「メッセージを送信」のステップに、変数を差し込む形でワークフロービルダーの画面で書く。投稿先のチャンネルも、ステップで固定するか、チャンネル ID の変数にして送り手から指定する。
+
+```json
+{
+  "job": "月次集計バッチ",
+  "error": "TimeoutError",
+  "owner": "U0123456789",
+  "channel": "C0123456789"
+}
+```
+
+- **文面と投稿先をコードの外で変えられる**のが、ほかの構成にない特徴である。運用チームや業務部門が、エンジニアに頼まずに言い回しや投稿先を直せる。裏返すと、文面の変更はコードのレビューを通らず、リポジトリに履歴も残らない。
+- 送り手から Block Kit を送ることはできず、表示はワークフロービルダーの編集画面で組める範囲に限られる。投稿者としてはワークフローの名前が表示される[^wf-build]。
+- Slack CLI で作るトリガーのドキュメントでは、応答は `{"ok": true}` だけとされている[^wf-trigger-dev]。ワークフロービルダーで作った Webhook についての記載はないが、投稿したメッセージの `ts` を返すという記載もない。送り手から、投稿をスレッドの親にしたり、あとから書き換えたりはできない。
+- **URL そのものが認証情報である**のは B と同じで、URL を知っていれば誰でもワークフローを起動できる[^wf-webhook]。Secrets Manager か SSM Parameter Store の SecureString に置く。
+- **送れる量の上限が低い。** Slack の Rate limits のページでは Webhook トリガーは毎分 10 件、ワークフロービルダーのヘルプでは毎秒 1 件とされており、二つの記述がそろっていない[^slack-rate][^wf-webhook]。少ないほうの毎分 10 件を前提にすると、障害で複数のアラートが一度に出る用途には向かない。Slack の API は一般に、上限を超えると 429 と `Retry-After` ヘッダーを返す[^slack-rate]。
+- 既定では、ワークスペースの正規のメンバーなら誰でも Webhook から始まるワークフローを作れる。オーナーと管理者は、作れる人を絞れる[^wf-webhook]。
+- VPC の中から送る場合に、インターネットへの出口が要るのは B と同じである。B と同じく EventBridge API destinations から送ることもでき、その場合は input transformer でイベントを平らな JSON に組み替える。
+
+### E. GitHub Actions から送る
+
+![GitHub Actions から送る構成図](images/slack-notification-e.drawio.svg)
+
+AWS 上のアプリケーションではないが、デプロイの結果は AWS の運用の通知と同じチャンネルに流すことが多いので、ここで扱う。
+GitHub Actions から送る方法は二つある。
+
+#### E1. `slackapi/slack-github-action`
+
+- Slack が公式に出しているアクションで、B、C、D のどの送り口にも送れる。`webhook-type: incoming-webhook` で B、`method` と `token` で C、`webhook-type: webhook-trigger` で D になる[^gha]。
+- Webhook URL や Bot トークンは、GitHub のリポジトリ（または Organization か Environment）のシークレットに置く。AWS 側には何も置かない。
+- C の方法では、出力の `ts` と `channel_id` を後続のステップの `chat.update` に渡して、一つのメッセージを「開始」から「完了」に書き換えられる[^gha]。B と D の方法では `ts` は出力されない。
+
+```yaml
+- id: notify
+  uses: slackapi/slack-github-action@v4.1.0
+  with:
+    method: chat.postMessage
+    token: ${{ secrets.SLACK_BOT_TOKEN }}
+    payload: |
+      channel: ${{ vars.SLACK_CHANNEL_ID }}
+      text: ":rocket: 本番環境へのデプロイを開始しました"
+
+# ... デプロイのステップ ...
+
+- if: always()
+  uses: slackapi/slack-github-action@v4.1.0
+  with:
+    method: chat.update
+    token: ${{ secrets.SLACK_BOT_TOKEN }}
+    payload: |
+      channel: ${{ steps.notify.outputs.channel_id }}
+      ts: "${{ steps.notify.outputs.ts }}"
+      text: "本番環境へのデプロイが終わりました（結果: ${{ job.status }}）"
+```
+
+- 既定（`errors: false`）では、Slack への送信に失敗してもステップは失敗せず、警告が出るだけである。通知の失敗をジョブの失敗にしたい場合は `errors: true` にする。429 などは `retries`（既定は 5 回）の範囲で再試行する[^gha]。上の例では、最初の投稿が失敗すると `ts` が空になり、後続の `chat.update` も警告だけを残して失敗する。
+
+#### E2. GitHub app for Slack
+
+- GitHub が公式に出している Slack app で、チャンネルで `/github subscribe owner/repo workflows` を実行すると、ワークフローの実行を通知する。ワークフロー名、イベント、ブランチ、実行者で絞れる。絞らない場合は、既定ブランチに向けた PR で起動した実行だけが通知される[^github-slack]。
+- 実行の開始を親のメッセージとして投稿し、完了をスレッドに返信する。スレッドから、Environment の承認や失敗した実行の再実行もできる。README には、GitHub Enterprise Server 3.17（2025 年 3 月）以降はジョブ単位の進み具合を通知しなくなったとある[^github-slack]。
+- リポジトリにシークレットを置かず、ワークフローのファイルも書き換えない。その代わり、文面や表示は選べない。
+- Slack ワークスペースに GitHub の Slack app を入れ、利用者が `/github signin` で GitHub のアカウントをつなぐ必要がある。Organization で初めて `workflows` を購読するときは、Actions のイベントへのアクセスの許可を求められる[^github-slack]。
+
 ## 3. トレードオフ
 
-| 観点                                 | A. SNS + Q Developer                                                                                                | B. Incoming Webhook                                                                                             | C. Bot トークン + `chat.postMessage`                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Slack 側の準備                       | Q Developer の Slack app をインストールし、チャンネルに招待                                                         | 自作の Slack app を作り、チャンネルごとに Webhook を発行                                                        | 自作の Slack app を作り、Bot をチャンネルに招待                                             |
-| アプリケーションが持つ認証情報       | なし（IAM の `sns:Publish` だけ）                                                                                   | Webhook URL                                                                                                     | Bot トークン                                                                                |
-| 送り先                               | SNS（AWS の API）                                                                                                   | `hooks.slack.com`                                                                                               | `slack.com/api`                                                                             |
-| VPC の中から送るときの出口           | SNS のインターフェイス VPC エンドポイントがあれば NAT は不要                                                        | 直接送るなら NAT ゲートウェイなどが要る。SNS + VPC 外の Lambda か API destinations を挟めば不要（部品が増える） | 直接送るなら NAT ゲートウェイなどが要る。SNS + VPC 外の Lambda を挟めば不要（部品が増える） |
-| 一つの送り口で送れるチャンネル       | トピックに紐づけたチャンネル（設定で増やせる）                                                                      | Webhook ごとに 1 チャンネル                                                                                     | Bot が送れるチャンネルならどこでも                                                          |
-| 表示の自由度                         | タイトル、本文、次の手順、キーワードの決まった形。Block Kit は使えず、ボタンは Q Developer のカスタムアクションだけ | Block Kit が使える                                                                                              | Block Kit が使える                                                                          |
-| 投稿者名とアイコン                   | 「Amazon Q」に固定。フッターも固定                                                                                  | Slack app の設定で決まる                                                                                        | Slack app の設定で決まる                                                                    |
-| スレッド                             | `threadId` で Q Developer がまとめる（時間の幅による）                                                              | 自分の投稿を親にはできない（`ts` が返らない）                                                                   | `thread_ts` で自由に返信できる                                                              |
-| 投稿後の書き換え、削除               | できない                                                                                                            | できない                                                                                                        | `chat.update`、`chat.delete` でできる                                                       |
-| AWS サービスの通知との同居           | 同じトピックとチャンネルで受けられる                                                                                | 別の仕組み（EventBridge API destinations など）が要る                                                           | 別の仕組みが要る                                                                            |
-| 送信の失敗がアプリケーションに返るか | 返らない（Publish が成功した時点で終わる）                                                                          | 返る（HTTP のステータス）                                                                                       | 返る（HTTP のステータスと `ok: false`）                                                     |
-| 料金                                 | Q Developer は追加料金なし。SNS の料金（と、ログ出力を有効にすれば CloudWatch Logs の料金）だけ                     | Secrets Manager の料金（と NAT）                                                                                | Secrets Manager の料金（と NAT）                                                            |
-| Slack 以外への載せ替え               | Microsoft Teams のチャンネル設定を足せば、同じトピックと通知の形式で送れる（メンションは除く）                      | Slack 専用                                                                                                      | Slack 専用                                                                                  |
+E は、送り口が B〜D のどれかか GitHub app for Slack なので表には入れず、[GitHub Actions から送る場合](#github-actions-から送る場合)で扱う。
+
+| 観点                                 | A. SNS + Q Developer                                                                                                | B. Incoming Webhook                                                                                             | C. Bot トークン + `chat.postMessage`                                                        | D. ワークフロービルダーの Webhook                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Slack 側の準備                       | Q Developer の Slack app をインストールし、チャンネルに招待                                                         | 自作の Slack app を作り、チャンネルごとに Webhook を発行                                                        | 自作の Slack app を作り、Bot をチャンネルに招待                                             | Webhook から始まるワークフローを作る。Slack app は不要だが有料プランが要る        |
+| アプリケーションが持つ認証情報       | なし（IAM の `sns:Publish` だけ）                                                                                   | Webhook URL                                                                                                     | Bot トークン                                                                                | Webhook トリガーの URL                                                            |
+| 送り先                               | SNS（AWS の API）                                                                                                   | `hooks.slack.com`                                                                                               | `slack.com/api`                                                                             | `hooks.slack.com`                                                                 |
+| VPC の中から送るときの出口           | SNS のインターフェイス VPC エンドポイントがあれば NAT は不要                                                        | 直接送るなら NAT ゲートウェイなどが要る。SNS + VPC 外の Lambda か API destinations を挟めば不要（部品が増える） | 直接送るなら NAT ゲートウェイなどが要る。SNS + VPC 外の Lambda を挟めば不要（部品が増える） | B と同じ                                                                          |
+| 一つの送り口で送れるチャンネル       | トピックに紐づけたチャンネル（設定で増やせる）                                                                      | Webhook ごとに 1 チャンネル                                                                                     | Bot が送れるチャンネルならどこでも                                                          | ステップで固定した 1 チャンネルか、変数で指定したチャンネル                       |
+| 文面を決める場所                     | アプリケーションのコード                                                                                            | アプリケーションのコード                                                                                        | アプリケーションのコード                                                                    | Slack のワークフロービルダーの画面                                                |
+| 表示の自由度                         | タイトル、本文、次の手順、キーワードの決まった形。Block Kit は使えず、ボタンは Q Developer のカスタムアクションだけ | Block Kit が使える                                                                                              | Block Kit が使える                                                                          | ワークフロービルダーで組める範囲。Block Kit は送れない                            |
+| 投稿者名とアイコン                   | 「Amazon Q」に固定。フッターも固定                                                                                  | Slack app の設定で決まる                                                                                        | Slack app の設定で決まる                                                                    | ワークフローの名前                                                                |
+| スレッド                             | `threadId` で Q Developer がまとめる（時間の幅による）                                                              | 自分の投稿を親にはできない（`ts` が返らない）                                                                   | `thread_ts` で自由に返信できる                                                              | 送り手からは指示できない（`ts` が返らない）                                       |
+| 投稿後の書き換え、削除               | できない                                                                                                            | できない                                                                                                        | `chat.update`、`chat.delete` でできる                                                       | できない                                                                          |
+| 送れる量の上限                       | 受け取りが毎秒 10 件を超えると間引かれることがある                                                                  | チャンネルにつき毎秒 1 件程度                                                                                   | チャンネルにつき毎秒 1 件程度                                                               | Webhook トリガーは毎分 10 件（ヘルプでは毎秒 1 件）                               |
+| AWS サービスの通知との同居           | 同じトピックとチャンネルで受けられる                                                                                | 別の仕組み（EventBridge API destinations など）が要る                                                           | 別の仕組みが要る                                                                            | 別の仕組み（EventBridge API destinations など）が要る                             |
+| 送信の失敗がアプリケーションに返るか | 返らない（Publish が成功した時点で終わる）                                                                          | 返る（HTTP のステータス）                                                                                       | 返る（HTTP のステータスと `ok: false`）                                                     | 受け付けの失敗は返る（HTTP のステータス）。ワークフローの中での失敗が返るかは不明 |
+| 料金                                 | Q Developer は追加料金なし。SNS の料金（と、ログ出力を有効にすれば CloudWatch Logs の料金）だけ                     | Secrets Manager の料金（と NAT）                                                                                | Secrets Manager の料金（と NAT）                                                            | Slack の有料プラン。AWS 側は Secrets Manager の料金（と NAT）                     |
+| Slack 以外への載せ替え               | Microsoft Teams のチャンネル設定を足せば、同じトピックと通知の形式で送れる（メンションは除く）                      | Slack 専用                                                                                                      | Slack 専用                                                                                  | Slack 専用。ワークフローも作り直しになる                                          |
 
 ### 認証情報の置き場所
 
@@ -143,6 +219,10 @@ B と C は、Webhook URL や Bot トークンを Secrets Manager に置き、�
 B の URL は投稿しかできないが、C の Bot トークンはスコープ次第でチャンネルの履歴を読むなどもできるので、漏れたときの影響は C のほうが大きい。
 スコープは `chat:write` などの必要なものだけにしておく。
 
+D の URL も B と同じ扱いになる。
+漏れたときにできるのはワークフローの起動だが、ワークフローに投稿以外のステップ（外部サービスを操作するコネクタなど）を足していると、それも起動されうる。
+Webhook から始めるワークフローは、メッセージを送るだけにとどめておく。
+
 ### 表現力
 
 業務上の通知で困るのは、A の表示の固定である。
@@ -155,6 +235,8 @@ B の URL は投稿しかできないが、C の Bot トークンはスコープ
 
 一方で、運用のアラートや「失敗した」「終わった」程度の知らせなら、A の決まった形（タイトル、本文、次の手順、キーワード）で足りることが多い。
 B は Block Kit が使えるが、投稿後に手を出せないので、表現力は「一回きりのメッセージを凝って作れる」までである。
+D の表現力は A に近い。
+決まった形に値を差し込むだけだが、その形を自分で決められ、コードを変えずに Slack の画面で直せる点が A と違う。
 
 ### 失敗の検知と再試行
 
@@ -166,9 +248,12 @@ A は非同期である。
 JSON を組み立てるコードを変えたら、実際のチャンネルに届くかを確かめる。
 Q Developer は、受け取った通知が毎秒 10 件を超えると間引くことがある[^metrics]。
 
-B と C は同期である。
+B、C、D は同期である。
 Slack の応答（2xx、4xx、429）がそのままアプリケーションに返るので、失敗をログに残したり、再試行したりできる。
 その代わり、Slack の障害や 429 の扱いをアプリケーションが受け持つ。
+D は上限が毎分 10 件と低いので、429 を前提にした再試行が要る。
+D では、変数が足りないなどでワークフローが途中で失敗しても、それが Webhook の応答に返るかは Slack のドキュメントに書かれていない。
+D の変数の組み立てを変えたら、A のカスタム通知と同じく、実際のチャンネルに届くかを確かめる。
 通知の失敗で本来の処理を止めたくない場合は、SNS や SQS の後ろに投稿用の Lambda を置いて切り離す。
 
 ### コスト
@@ -176,8 +261,9 @@ Slack の応答（2xx、4xx、429）がそのままアプリケーションに�
 どの構成も、通知の件数が数万件 / 月程度なら、料金はほぼ無視できる[^price]。
 
 - A は、Q Developer の通知に追加料金がない[^custom]。SNS は Publish 100 万件あたり 0.50 USD（最初の 100 万件 / 月は無料）で、ほかに配信の料金がかかる。
-- B と C は、Secrets Manager にシークレット一つあたり月 0.40 USD と、API 呼び出し 1 万件あたり 0.05 USD がかかる。呼び出しのたびにシークレットを読まず、実行環境の中でキャッシュする。
-- 差が出るのは、VPC の中から送る場合の出口である。A は SNS のインターフェイス VPC エンドポイント（東京で 1 AZ あたり月約 10 USD）で済み、すでに VPC エンドポイントがあれば追加はない。B と C は、アプリケーションから直接送る場合、NAT ゲートウェイがない VPC から送るためにわざわざ置くと、3 AZ で月約 136 USD の固定費になる。SNS の後ろに VPC に接続しない Lambda を置くか、B なら EventBridge API destinations を使えば、NAT ゲートウェイは要らないが、部品が増える。NAT ゲートウェイの費用の内訳は [Lambda を内部 API として呼び出すときの入口](lambda-internal-api.md#コスト) を参照。
+- B、C、D は、Secrets Manager にシークレット一つあたり月 0.40 USD と、API 呼び出し 1 万件あたり 0.05 USD がかかる。呼び出しのたびにシークレットを読まず、実行環境の中でキャッシュする。
+- D は Slack の有料プランが前提である。無料プランのワークスペースでは使えないので、D のためだけに有料プランにするなら、B か C のほうが安い。
+- 差が出るのは、VPC の中から送る場合の出口である。A は SNS のインターフェイス VPC エンドポイント（東京で 1 AZ あたり月約 10 USD）で済み、すでに VPC エンドポイントがあれば追加はない。B、C、D は、アプリケーションから直接送る場合、NAT ゲートウェイがない VPC から送るためにわざわざ置くと、3 AZ で月約 136 USD の固定費になる。SNS の後ろに VPC に接続しない Lambda を置くか、B なら EventBridge API destinations を使えば、NAT ゲートウェイは要らないが、部品が増える。NAT ゲートウェイの費用の内訳は [Lambda を内部 API として呼び出すときの入口](lambda-internal-api.md#コスト) を参照。
 
 ### 運用負荷
 
@@ -189,6 +275,8 @@ Slack の応答（2xx、4xx、429）がそのままアプリケーションに�
 - B と C は、Slack app の設定（スコープ、Webhook、インストール先）を Slack の管理画面で持つ。Slack app の設定はマニフェスト（YAML / JSON）で書けるが、AWS のリソースと同じ IaC で管理するには工夫が要る。
 - B はチャンネルを増やすたびに Webhook とシークレットが増える。C はトークン一つで済むが、Bot を新しいチャンネルに招待し忘れると `not_in_channel` で失敗する。公開チャンネルなら `chat:write.public` スコープで避けられる。
 - C で Slack app の機能を増やすと、スコープの追加のたびに再インストール（と、場合によっては管理者の承認）が要る。
+- D のワークフローは Slack の画面で持ち、AWS のリソースと同じ IaC には載らない。Slack CLI と Deno Slack SDK でワークフローとトリガーをコードで定義する方法もあるが[^wf-trigger-dev]、それは Slack のワークフローアプリを開発することになり、ワークフロービルダーの手軽さはなくなる。
+- D では、受け取る変数の名前と型をアプリケーションとワークフローの両方で合わせる必要がある。片方だけを変えると、ワークフローが失敗する。
 
 ### ロックイン
 
@@ -198,6 +286,26 @@ Microsoft Teams のチャンネル設定を足せば、同じトピックと通�
 
 B と C は Slack の API に依存するが、AWS には依存しない。
 AWS の外（ほかのクラウドや CI）からも同じ Slack app で送れる。
+D も AWS には依存しないが、文面がワークフロービルダーの中にあるので、Slack から移るときは文面をコードに書き起こすことになる。
+
+### GitHub Actions から送る場合
+
+GitHub Actions から送る場合は、まず E2 で足りるかを考える。
+「どのワークフローが成功したか、失敗したか」だけを知らせるなら、E2 はシークレットもワークフローの変更も要らない。
+
+E1 が要るのは、次のような場合である。
+
+- デプロイ先の環境、変更の要約、関係者へのメンションなど、ワークフローの中で組み立てた内容を載せたい。
+- 一つのメッセージを「開始」から「完了」に書き換えたい（C の送り口を使う）。
+- AWS のアプリケーションと同じ Slack app（B か C）や同じワークフロー（D）に送り、表示をそろえたい。
+
+E1 では、A〜D で AWS 側に置いた認証情報を、GitHub のシークレットにも置くことになる。
+同じ Bot トークンを AWS と GitHub の両方に置くと、どちらかで漏れたときに両方を作り直す必要がある。
+CI 用には、別の Webhook か、別の Slack app を用意しておくと、取り消しの影響を分けられる。
+
+GitHub Actions から A の SNS トピックに Publish する方法もある。
+OIDC で AWS の IAM ロールを引き受ければ、GitHub に Slack の認証情報を置かずに済む。
+ただし、A の表示の制約（決まった形、投稿者は「Amazon Q」）はそのまま受ける。
 
 ## 4. 選ぶ基準
 
@@ -223,13 +331,22 @@ C（Bot トークン + `chat.postMessage`）が向くのは次のような場合
 - 送り先のチャンネルを、通知の内容に応じて動的に変えたい。
 - のちに Slack のボタンやスラッシュコマンドで自分のアプリケーションの処理を動かす双方向の仕組みに広げる予定がある。AWS CLI のコマンドを実行する程度なら、A のカスタムアクションやチャンネルからのコマンド実行でも足りる。
 
+D（ワークフロービルダーの Webhook トリガー）が向くのは次のような場合である。
+
+- Slack はすでに有料プランで、Slack app を作る手間や、Slack app のインストールの承認を避けたい。
+- 文面や投稿先を、運用チームや業務部門が自分で直したい。
+- 通知は多くても数分に一度で、一度にまとまって出ることがない。
+
+E（GitHub Actions から送る）は、送り手が CI にある場合の選択肢である。
+実行の成否だけなら E2、内容を作り込むなら E1 を使う（[GitHub Actions から送る場合](#github-actions-から送る場合)）。
+
 迷った場合は、運用の通知を A に寄せ、業務の通知だけを C で作る組み合わせが扱いやすい。
 A を入れておけば、AWS サービスの通知とアプリケーションの通知の入口が SNS にそろい、あとから一部を C に切り出すときも、アプリケーションの送り先は SNS のままにできる。
 その場合は、C 向けの通知を別のトピックに分けるか、サブスクリプションのフィルターポリシーで振り分ける。同じトピックに投稿用の Lambda を足すだけだと、Q Developer にも同じメッセージが届いて二重に投稿される。また、Lambda でカスタム通知の JSON を Slack 向けの形に組み替える処理が要る。
 
 [^rename]: [AWS Chatbot is now named Amazon Q Developer](https://aws.amazon.com/blogs/devops/aws-chatbot-is-now-named-amazon-q-developer/) を参照。2026 年 11 月に Amazon Q Developer in console（マネジメントコンソールの中のアシスタント）は AWS assistant に改名されたが、chat applications の名前は本ファイルの執筆時点で変わっていない。本ファイルの記述は 2026 年 11 月時点の情報である。
 
-[^slack-rate]: Slack の [Rate limits](https://docs.slack.dev/apis/web-api/rate-limits) を参照。`chat.postMessage` と Incoming Webhook のどちらにも適用される。
+[^slack-rate]: Slack の [Rate limits](https://docs.slack.dev/apis/web-api/rate-limits) を参照。`chat.postMessage` と Incoming Webhook のどちらにも適用される。同ページの一覧に、ワークフローの Webhook トリガーは毎分 10 件とある。
 
 [^getting-started]: [Getting started with Amazon Q Developer in chat applications](https://docs.aws.amazon.com/chatbot/latest/adminguide/getting-started.html) の Setting up Amazon SNS topics を参照。
 
@@ -252,3 +369,13 @@ A を入れておけば、AWS サービスの通知とアプリケーション�
 [^api-dest]: [Using API destinations with Amazon EventBridge](https://aws.amazon.com/blogs/compute/using-api-destinations-with-amazon-eventbridge/) を参照。
 
 [^price]: 単価はリージョンと利用量の段階によって変わる。最新の値は [Amazon SNS の料金](https://aws.amazon.com/sns/pricing/)、[AWS Secrets Manager の料金](https://aws.amazon.com/secrets-manager/pricing/)、[Amazon EventBridge の料金](https://aws.amazon.com/eventbridge/pricing/)、[AWS PrivateLink の料金](https://aws.amazon.com/privatelink/pricing/)、[Amazon VPC の料金](https://aws.amazon.com/vpc/pricing/)（NAT ゲートウェイ）を参照。
+
+[^wf-webhook]: Slack ヘルプの [Build a workflow: Create a workflow that starts outside of Slack](https://slack.com/help/articles/360041352714-Build-a-workflow--Create-a-workflow-that-starts-outside-of-Slack) を参照。有料プランが要ること、変数のデータ型と個数、入れ子の JSON を使えないこと、URL を知っていれば誰でも起動できること、毎秒 1 件の上限、作れる人の既定と制限が書かれている。D と E の記述は 2026 年 12 月時点の情報である。
+
+[^wf-build]: Slack ヘルプの [Build a workflow in Slack](https://slack.com/help/articles/17542172840595) を参照。ワークフローがチャンネルに投稿するときはワークフローの名前が表示される。
+
+[^wf-trigger-dev]: Slack の [Creating webhook triggers](https://docs.slack.dev/tools/deno-slack-sdk/guides/creating-webhook-triggers) を参照。Slack CLI でトリガーを定義する方法と、応答が `{"ok": true}` であることが書かれている。
+
+[^gha]: Slack の [Slack GitHub Action](https://docs.slack.dev/tools/slack-github-action/) と、その下の各送り方のページを参照。
+
+[^github-slack]: [integrations/slack](https://github.com/integrations/slack) の README の Actions workflow notifications を参照。
