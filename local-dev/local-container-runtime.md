@@ -175,7 +175,134 @@ Docker Desktop は GUI のプロセスを含む。OrbStack は GUI を閉じた�
 - イメージと volume はツールごとの VM の中にあり、自動では移らない。開発用の DB など、消えて困る volume は書き出してから移す。
 - OrbStack の `*.orb.local` のドメインや、Docker Desktop の拡張機能に頼ると、ほかのツールの人と手順を共有できなくなる。チームで道具がそろっていないなら、`localhost` とポート番号で書いておく。
 
-## 4. 選ぶ基準
+## 4. Lima を Docker 専用に絞る構成
+
+Docker を動かす以外に VM を使わないなら、Lima の弱点の一部は設定で補える。
+B の構成から、次の二点を変える。
+
+- VM の OS を Alpine にし、メモリの上限を 2 GiB に下げる。
+- ソースコードは bind mount せず、Mutagen で VM の中のディスクに同期する。コンテナには同期先のフォルダを見せる。
+
+[Mutagen](https://mutagen.io/) は、二つの場所のフォルダを双方向に同期し続けるツールである。
+
+### 計測結果
+
+「3. トレードオフ」と同じ Mac で、同じ処理をさせた。
+VM は Alpine 3.25（カーネル 7.3）、4 CPU、メモリ 2 GiB、Mutagen は 0.18.1 である。
+bind mount と比べるため、起動時間以外は、下の設定例に Mac のフォルダの共有と Rosetta を足した VM で測った。
+
+| 観点                                               | Alpine の Lima | B: Lima（Ubuntu、8 GiB） | D: OrbStack（8 GiB） |
+| -------------------------------------------------- | -------------- | ------------------------ | -------------------- |
+| 起動直後のメモリ（MB）                             | 610            | 1,410                    | 830                  |
+| コンテナの起動と終了（ミリ秒）                     | 116            | 127                      | 159                  |
+| 停止状態からの起動（秒）                           | 9.1〜11.4      | 6.6〜6.7                 | 1.1〜2.5             |
+| ソースコードの読み書き: bind mount（ミリ秒）       | 4,401          | 4,466                    | 2,153                |
+| ソースコードの読み書き: Mutagen の同期先（ミリ秒） | 96             | -                        | -                    |
+
+- Alpine の値は、起動以外は 1 周だけの計測である（B と D は 2 周）。小さい差は誤差の可能性がある。メモリは VM の上限も違うので、OS だけの差ではない。Mutagen が使う分も含まない。
+- 同期先での読み書きは、VM の中のディスクを使うので volume と同じ速さになる。OrbStack の bind mount の約 20 分の 1 の時間で済む。速さの理由は Lima や Alpine ではなく bind mount をやめたことにあるので、ほかのツールでも同期や volume を使えば同じ水準になると見込める。Mac に届くまでの時間は含まない。
+- VM を小さくしても、bind mount の速さは変わらなかった。
+- 起動は Ubuntu より遅い。最初は約 20 秒かかり、うち約 10 秒はブートローダーの待ち時間だったので、下の設定で 1 秒に縮めた。
+- 使い終わったメモリを返さない点は変わらない。上限が 2 GiB なので、膨らむ量がそこで頭打ちになるだけである。大きなビルドではメモリが足りなくなることがある。
+
+Lima には、使い終わったメモリを返すための変更が提案されている[^lima-balloon]。
+macOS 27 以降が前提で、実際に減るのは Mac がメモリを必要としたときである。2027 年 1 月 1 日の時点では取り込まれていない。
+
+### 変更が届くまでの時間
+
+同期では、片方での変更がもう片方に届くまでに遅れが出る。同じ Alpine の VM で bind mount と比べた中央値である（1 ファイルは Mac からが 25 回、コンテナからが 8 回、1,000 ファイルは 3 回、通知は 4 回）。
+
+| 変更の向き                                          | bind mount           | Mutagen |
+| --------------------------------------------------- | -------------------- | ------- |
+| Mac → コンテナ、1 ファイル（ミリ秒）                | 4                    | 63      |
+| Mac → コンテナ、1,000 ファイル（ミリ秒）            | 292                  | 584     |
+| Mac → コンテナ、ファイル監視への通知（ミリ秒）      | 3 秒待っても届かない | 63      |
+| コンテナ → Mac、1 ファイル（既定の設定、ミリ秒）    | 9                    | 9,641   |
+| コンテナ → Mac、1 ファイル（監視間隔 1 秒、ミリ秒） | -                    | 644     |
+
+- Lima の既定の bind mount では、Mac でファイルを保存しても、コンテナの中の `fs.watch` に通知が来なかった。通知に頼るホットリロードは動かないことになる。Lima には通知を送る実験的な設定（`mountInotify`）があるが、試していない。Mutagen は VM の中のファイルを実際に書き換えるので、通知が届く。
+- コンテナから Mac への向きは、既定では約 10 秒遅れる。コンテナの中でコードを生成するなら、下の例のように監視の間隔を縮める。
+
+### 設定例
+
+Lima の設定ファイル（`docker-small.yaml`）は次のとおりである。
+
+```yaml
+base: template:_images/alpine-3.25
+vmType: vz
+cpus: 4
+memory: 2GiB
+disk: 15GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      # 起動を速くする（次の起動から効く）
+      sed -i 's/^timeout: .*/timeout: 1/' /boot/limine/limine.conf
+      sed -i 's/^#*rc_parallel=.*/rc_parallel="YES"/' /etc/rc.conf
+      if ! command -v dockerd >/dev/null; then
+        apk update
+        apk add docker
+        rc-update add docker default
+      fi
+      rc-service docker status >/dev/null 2>&1 || rc-service docker start
+      for _ in $(seq 100); do
+        [ -S /var/run/docker.sock ] && break
+        sleep 0.1
+      done
+      # Docker を操作できるのは自分だけにする
+      chown "{{.User}}" /var/run/docker.sock
+      # Mac と同じパスに同期先を作れるようにする
+      mkdir -p "/Users/{{.User}}"
+      chown "{{.User}}" "/Users/{{.User}}"
+portForwards:
+  - guestSocket: /var/run/docker.sock
+    hostSocket: "{{.Dir}}/sock/docker.sock"
+```
+
+起動と同期は次のように行う。`docker` CLI と Mutagen は別に入れておく。
+初回は VM の中に Docker を入れるので、回線によっては数分かかる（計測した環境では約 7 分半だった）。
+
+```bash
+# Mutagen は ssh で VM に入るので、~/.ssh/config の先頭に次の行を足しておく
+#   Include ~/.lima/*/ssh.config
+limactl start --name=docker-small ./docker-small.yaml
+docker context create docker-small \
+  --docker "host=unix://$HOME/.lima/docker-small/sock/docker.sock"
+docker context use docker-small
+
+# ~/src/myapp を、VM の中の同じパスに同期する
+limactl shell --workdir / docker-small mkdir -p "$HOME/src"
+mutagen sync create --name=myapp \
+  --ignore-vcs --ignore=node_modules \
+  --default-file-mode=0644 --default-directory-mode=0755 \
+  --watch-polling-interval-beta=1 \
+  "$HOME/src/myapp" "lima-docker-small:$HOME/src/myapp"
+mutagen sync flush myapp # 最初の同期が終わるのを待つ
+
+cd ~/src/myapp && docker compose up
+```
+
+`docker` CLI は、`compose.yaml` の `./src:/app` のような相対パスを Mac 側の絶対パスに直して VM に送る。
+VM の中でも同じパスに同期しておけば、`compose.yaml` を書き換えずに済む。
+
+### 使う前に知っておくこと
+
+- **amd64 のイメージは動かない**。Rosetta を有効にしても、B と同じエラーで落ちた。amd64 が要るなら C か D を使う。
+- 同期していないフォルダを bind mount すると、エラーにならずに空のフォルダが見える。Mac のフォルダを VM に見せていないためである。
+- root で動くコンテナが同期先にフォルダを作ると、その中を Mac から書き換えても反映されず、`mutagen sync list` に権限のエラーが出る。ファイルを書き出すコンテナは、`docker run -u "$(id -u)"` か `compose.yaml` の `user` で、自分の uid で動かす。
+- 権限を指定しないと、同期先のファイルは自分しか読めない設定（0600）になり、別の uid で動くコンテナから読めない。上の例では 0644 と 0755 を指定している。
+- 同じファイルを両側で書き換えると、Mutagen はどちらも上書きせず、衝突として止める。`mutagen sync list` で確かめて、自分で直す。
+- `.git` は同期から外し、Git は Mac 側で使う。`node_modules` も、Mac と Linux で中身が変わることがあるので外す。
+- `.env` などの秘密情報も VM の中にコピーされる。要らないものは `--ignore` で外す。
+- VM を止めると同期も止まる。VM と Mutagen の二つの状態を見ておく手間が増える。
+
+## 5. 選ぶ基準
 
 まず、業務で使うかどうかで候補が絞られる。
 
@@ -194,7 +321,8 @@ Docker Desktop は GUI のプロセスを含む。OrbStack は GUI を閉じた�
 ### 用途から選ぶ
 
 - amd64 のイメージを日常的に動かす → **C（Colima）** に `--vz-rosetta` を付ける。Docker Desktop を使うなら、VM の方式を AVF に切り替える。
-- カーネルやディストリビューションを指定したい、コンテナ以外の Linux の VM も要る → **B（Lima）**。コンテナを動かすだけなら、同じ VM を少ない設定で使える C で足りる。
+- カーネルやディストリビューションを指定したい、コンテナ以外の Linux の VM も要る → **B（Lima）**。コンテナを動かすだけで、設定を自分で絞り込まないなら、少ない設定で使える C で足りる。
+- Docker だけを arm64 で動かし、VM を立ち上げたままにする。設定を自分で保守できる → **B（Lima）** を「4. Lima を Docker 専用に絞る構成」の形で使う。起動直後のメモリが小さく、同期で bind mount の遅さを避けられ、ライセンスの費用もかからない。
 - メモリの少ない Mac で使う → **D（OrbStack）** か **A（Docker Desktop）** の既定。使い終わったメモリが戻ってくる。
 
 [^apple-container]: [apple/container](https://github.com/apple/container)
@@ -220,3 +348,5 @@ Docker Desktop は GUI のプロセスを含む。OrbStack は GUI を閉じた�
 [^orb-release]: [OrbStack Release notes](https://docs.orbstack.dev/release-notes)
 
 [^rosetta-kernel]: [Rosetta Linux fails with recent kernels >= 6.11](https://developer.apple.com/forums/thread/769162)
+
+[^lima-balloon]: [vz: automatically return unused guest memory to the host (lima-vm/lima#6057)](https://github.com/lima-vm/lima/pull/6057)
